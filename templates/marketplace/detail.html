@@ -1,0 +1,220 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}{{ material.name }} — BuildBack{% endblock %}
+
+{% block content %}
+<section class="page-shell container">
+  <div style="margin-bottom: 1.25rem;">
+    <a href="{% url 'browse' %}" class="arrow-link">&larr; Back to Nearby Surplus</a>
+  </div>
+
+  <div class="detail-grid">
+    <div style="display: grid; gap: 1.5rem;">
+      <div class="card-surface" style="padding: 1.1rem;">
+        <div class="gallery-main">
+          <img
+            id="detail-main-image"
+            src="{{ material.display_image_url }}"
+            alt="{{ material.name }}"
+            loading="lazy"
+          >
+        </div>
+
+        {% if images|length > 1 %}
+          <div class="gallery-thumbs" role="list" aria-label="Material photos">
+            {% for img in images %}
+              <button
+                type="button"
+                class="gallery-thumb-btn {% if forloop.first %}is-active{% endif %}"
+                data-full-src="{{ img.image_url }}"
+                aria-label="View photo {{ forloop.counter }}"
+              >
+                <img src="{{ img.image_url }}" alt="{{ material.name }} photo {{ forloop.counter }}" loading="lazy">
+              </button>
+            {% endfor %}
+          </div>
+        {% endif %}
+      </div>
+
+      <div class="card-surface">
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+          <p class="eyebrow" style="margin: 0;">{{ material.get_category_display }}</p>
+          <span class="status-pill {% if material.status == 'available' %}status-pill--available{% else %}status-pill--sold{% endif %}">
+            {{ material.get_status_display }}
+          </span>
+        </div>
+
+        <h1 class="section-heading" style="margin-top: 0.5rem;">{{ material.name }}</h1>
+
+        <div style="display: flex; align-items: baseline; gap: 1rem; margin-top: 0.85rem; flex-wrap: wrap;">
+          <span style="font-size: 2rem; font-weight: 700; color: var(--gold-hover);">&#8377;{{ material.selling_price|floatformat:0 }}</span>
+          <span style="text-decoration: line-through; color: var(--muted);">Retail &#8377;{{ material.original_price|floatformat:0 }}</span>
+          <span class="verdict-badge verdict-badge--worth">{{ material.savings_percent }}% off retail</span>
+        </div>
+
+        <div class="specs-grid">
+          <div class="spec-box">
+            <span class="spec-label">Quantity Available</span>
+            <span class="spec-value">{{ material.quantity|floatformat:"-2" }} {{ material.unit }}</span>
+          </div>
+          <div class="spec-box">
+            <span class="spec-label">Unit Price</span>
+            <span class="spec-value">&#8377;{{ material.unit_selling_price }} / {{ material.unit }}</span>
+          </div>
+          <div class="spec-box">
+            <span class="spec-label">Condition</span>
+            <span class="spec-value">{{ material.condition }}</span>
+          </div>
+          <div class="spec-box">
+            <span class="spec-label">Seller</span>
+            <span class="spec-value">{{ material.seller.name }}</span>
+          </div>
+          <div class="spec-box">
+            <span class="spec-label">Road Distance</span>
+            <span class="spec-value" id="detail-distance-display">
+              {% if road_distance %}{{ road_distance.km }} km (~{{ road_distance.minutes }} min){% else %}Location pending{% endif %}
+            </span>
+          </div>
+          <div class="spec-box">
+            <span class="spec-label">Posted On</span>
+            <span class="spec-value">{{ material.created_at|date:"d M Y" }}</span>
+          </div>
+        </div>
+
+        {% if location.address %}
+          <p class="field-hint" style="margin: 0 0 1.25rem;">Pickup area: <strong style="color: var(--text);">{{ location.address }}</strong></p>
+        {% endif %}
+
+        <div style="display: flex; gap: 0.75rem; flex-wrap: wrap;">
+          <a href="tel:{{ material.seller.phone|cut:' ' }}" class="btn btn-gold">Call {{ material.seller.phone }}</a>
+          <a
+            href="https://wa.me/{{ material.seller.whatsapp_digits }}?text=Hi%20{{ material.seller.name|urlencode }}%2C%20I%20am%20interested%20in%20{{ material.name|urlencode }}%20on%20BuildBack."
+            target="_blank"
+            rel="noopener noreferrer"
+            class="btn btn-outline"
+          >Message on WhatsApp</a>
+        </div>
+      </div>
+
+      {% if location %}
+        <div class="card-surface">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1rem; flex-wrap: wrap;">
+            <h2 style="margin: 0; font-family: var(--font-display); font-size: 1.5rem;">Pickup Site Pin</h2>
+            <button type="button" id="detail-gps-btn" class="btn btn-outline btn-sm">Update My Location (GPS)</button>
+          </div>
+          <div id="detail-map" class="map-canvas" data-lat="{{ location.lat }}" data-lng="{{ location.lng }}" data-title="{{ material.name }}">
+            Loading pickup location map...
+          </div>
+        </div>
+      {% endif %}
+    </div>
+
+    <aside class="card-surface calc-panel" aria-labelledby="calc-heading">
+      <p class="eyebrow">MODULE 2 &bull; SAVINGS CHECK</p>
+      <h2 class="section-heading" id="calc-heading" style="font-size: 1.9rem;">Transport Cost &amp; Savings Calculator</h2>
+      <p class="field-hint" style="margin-top: 0.4rem;">
+        See if picking up this surplus beats buying new after local transport fare.
+      </p>
+
+      <form id="calculator-form" class="form-grid" style="margin-top: 1.25rem;" novalidate>
+        {% csrf_token %}
+        <input type="hidden" id="calc-material-id" value="{{ material.id }}">
+        <input type="hidden" id="calc-available-qty" value="{{ material.quantity }}">
+        <input type="hidden" id="calc-buyer-lat" value="{{ buyer_location.lat }}">
+        <input type="hidden" id="calc-buyer-lng" value="{{ buyer_location.lng }}">
+
+        <div class="form-row-2">
+          <div class="field-group">
+            <label for="calc-qty">Quantity Needed ({{ material.unit }})</label>
+            <input type="number" id="calc-qty" step="0.01" min="0.01" max="{{ material.quantity }}" value="{{ material.quantity }}">
+          </div>
+
+          <div class="field-group">
+            <label for="calc-vehicle">Transport Vehicle</label>
+            <select id="calc-vehicle">
+              {% for slug, info in vehicle_defaults.items %}
+                <option value="{{ slug }}" {% if slug == 'auto' %}selected{% endif %}>{{ info.label }}</option>
+              {% endfor %}
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row-2">
+          <div class="field-group">
+            <label for="calc-rate">Per-km Rate (&#8377;)</label>
+            <input type="number" id="calc-rate" step="0.5" min="0" value="{{ vehicle_defaults.auto.per_km_rate }}">
+          </div>
+
+          <div class="field-group">
+            <label for="calc-min-fare">Min Fare (&#8377;)</label>
+            <input type="number" id="calc-min-fare" step="1" min="0" value="{{ vehicle_defaults.auto.min_fare }}">
+          </div>
+        </div>
+
+        <div class="field-group">
+          <label for="calc-new-unit">New Retail Price / {{ material.unit }} (optional)</label>
+          <input type="number" id="calc-new-unit" step="0.01" min="0.01" placeholder="Default: &#8377;{{ material.unit_original_price }}">
+        </div>
+
+        <p class="field-error" id="calc-validation-error" hidden></p>
+
+        <button type="submit" id="calc-submit-btn" class="btn btn-gold btn-block">Calculate Savings</button>
+      </form>
+
+      <div id="calc-empty-state" class="state-box" style="margin-top: 1.25rem; padding: 1.5rem 1rem;">
+        <p class="field-hint" style="margin: 0;">Enter your quantity and vehicle above to calculate landed cost and verdict.</p>
+      </div>
+
+      <div id="calc-loading-state" class="state-box" style="margin-top: 1.25rem; padding: 1.5rem 1rem;" hidden>
+        <p style="margin: 0; color: var(--gold-hover);">Calculating road distance &amp; savings...</p>
+      </div>
+
+      <div id="calc-error-state" class="state-box" style="margin-top: 1.25rem; padding: 1.5rem 1rem;" hidden>
+        <p id="calc-error-text" style="margin: 0 0 0.75rem; color: #f39c96;">Unable to calculate right now.</p>
+        <button type="button" id="calc-retry-btn" class="btn btn-outline btn-sm">Retry</button>
+      </div>
+
+      <div id="calc-result-state" class="calc-metrics" hidden>
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 0.5rem;">
+          <span class="field-hint">Verdict</span>
+          <span id="res-verdict" class="verdict-badge">Worth buying</span>
+        </div>
+        <div class="calc-row">
+          <span class="field-hint">Road Distance</span>
+          <strong id="res-distance">-</strong>
+        </div>
+        <div class="calc-row">
+          <span class="field-hint">Material Cost</span>
+          <span id="res-material">-</span>
+        </div>
+        <div class="calc-row">
+          <span class="field-hint">Transport Cost</span>
+          <span id="res-transport">-</span>
+        </div>
+        <div class="calc-row calc-row--total">
+          <span>Total Landed Cost</span>
+          <span id="res-total">-</span>
+        </div>
+        <div class="calc-row">
+          <span class="field-hint">Buying New Cost</span>
+          <span id="res-new-total">-</span>
+        </div>
+        <div class="calc-row">
+          <span class="field-hint">Net Savings vs New</span>
+          <strong id="res-savings">-</strong>
+        </div>
+      </div>
+    </aside>
+  </div>
+</section>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  window.BUILDBACK_MAPS_KEY = "{{ GOOGLE_MAPS_API_KEY|escapejs }}";
+  window.BUILDBACK_VEHICLE_DEFAULTS = {{ vehicle_defaults_json|safe }};
+  window.BUILDBACK_CALC_ENDPOINT = "{% url 'calculator_estimate' %}";
+</script>
+<script src="{% static 'js/maps.js' %}"></script>
+<script src="{% static 'js/calculator.js' %}"></script>
+{% endblock %}

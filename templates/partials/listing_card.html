@@ -1,0 +1,53 @@
+<article class="listing-card">
+  <a href="{% url 'detail' item.material.id %}" class="listing-thumb">
+    <img
+      src="{{ item.material.display_image_url }}"
+      alt="{{ item.material.name }}"
+      loading="lazy"
+    >
+    <span class="badge-condition">{{ item.material.condition }}</span>
+    {% if show_distance %}
+      <span class="badge-distance">{{ item.road_km|floatformat:1 }} km away</span>
+    {% endif %}
+  </a>
+
+  <div class="listing-body">
+    <div>
+      <p class="eyebrow" style="margin-bottom: 0.3rem;">{{ item.material.get_category_display }}</p>
+      <h2 class="listing-title">
+        <a href="{% url 'detail' item.material.id %}">{{ item.material.name }}</a>
+      </h2>
+    </div>
+
+    <div class="listing-price-row">
+      <span class="listing-price">&#8377;{{ item.material.selling_price|floatformat:0 }}</span>
+      <span class="listing-qty">{{ item.material.quantity|floatformat:"-2" }} {{ item.material.unit }}</span>
+    </div>
+
+    {% if item.location.address %}
+      <p class="field-hint" style="margin: 0;">{{ item.location.address|truncatechars:46 }}</p>
+    {% endif %}
+
+    <div class="listing-actions">
+      <div class="contact-btn-group">
+        <a
+          href="tel:{{ item.material.seller.phone|cut:' ' }}"
+          class="btn btn-outline btn-sm"
+          aria-label="Call {{ item.material.seller.name }}"
+        >Call</a>
+        <a
+          href="https://wa.me/{{ item.material.seller.whatsapp_digits }}?text=Hi%2C%20I%20am%20interested%20in%20{{ item.material.name|urlencode }}%20listed%20on%20BuildBack."
+          target="_blank"
+          rel="noopener noreferrer"
+          class="btn btn-outline btn-sm"
+          aria-label="WhatsApp {{ item.material.seller.name }}"
+        >WhatsApp</a>
+      </div>
+
+      <a href="{% url 'detail' item.material.id %}" class="arrow-link" aria-label="View {{ item.material.name }} details">
+        <span>Inspect</span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </a>
+    </div>
+  </div>
+</article>

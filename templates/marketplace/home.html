@@ -1,0 +1,292 @@
+{% extends "base.html" %}
+{% load static %}
+{% block body_class %}page-home{% endblock %}
+{% block title %}BuildBack — Give Leftover Construction Materials A Second Life{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <div class="hero-bg">
+    <img
+      src="https://images.unsplash.com/photo-1504307651254-35680f356dfd?auto=format&fit=crop&w=1800&q=80"
+      alt="Architectural construction site at dusk"
+      fetchpriority="high"
+    >
+  </div>
+  <div class="hero-overlay" aria-hidden="true"></div>
+
+  <div class="container hero-inner">
+    <p class="eyebrow">SURPLUS MATERIALS NEARBY</p>
+    <h1 class="hero-title">
+      Give Leftover Materials <span class="text-gold">A Second Life</span>. Save Locally.
+    </h1>
+    <p class="hero-sub">
+      Discover unused tiles, cement, bricks, rebar, and pipes within 20 km—and verify your net savings after transport before making a single call.
+    </p>
+    <div class="hero-actions">
+      <a href="{% url 'browse' %}" class="btn btn-gold">Browse Materials</a>
+      <a href="{% url 'sell' %}" class="btn btn-outline">Sell Yours</a>
+    </div>
+  </div>
+
+  <div class="container stats-wrap">
+    <div class="stats-bar" aria-label="Marketplace highlights">
+      <div class="stat-item">
+        <div class="stat-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>
+        </div>
+        <div>
+          <div class="stat-value" data-countup="{{ stats.listings }}" data-suffix="+">{{ stats.listings }}+</div>
+          <div class="stat-label">Listings</div>
+        </div>
+      </div>
+
+      <div class="stat-item">
+        <div class="stat-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        </div>
+        <div>
+          <div class="stat-value" data-countup="{{ stats.sellers }}" data-suffix="+">{{ stats.sellers }}+</div>
+          <div class="stat-label">Sellers</div>
+        </div>
+      </div>
+
+      <div class="stat-item">
+        <div class="stat-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+        </div>
+        <div>
+          <div class="stat-value" data-countup="{{ stats.radius }}" data-suffix=" km">{{ stats.radius }} km</div>
+          <div class="stat-label">20 km Radius</div>
+        </div>
+      </div>
+
+      <div class="stat-item">
+        <div class="stat-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="23 6 13.5 15.5 8.5 10.5 1 18"/><polyline points="17 6 23 6 23 12"/></svg>
+        </div>
+        <div>
+          <div class="stat-value" data-countup="{{ stats.avg_savings }}" data-suffix="%">{{ stats.avg_savings }}%</div>
+          <div class="stat-label">Avg. Savings</div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section-cream" aria-labelledby="featured-heading">
+  <div class="container featured-layout">
+    <div class="featured-intro reveal">
+      <p class="eyebrow">SURPLUS WORTH PICKING UP</p>
+      <h2 class="section-heading" id="featured-heading">Surplus Worth Picking Up</h2>
+      <p class="section-lead">
+        Freshly posted site remainders near you—priced below retail and ready for same-day pickup.
+      </p>
+      <a href="{% url 'browse' %}" class="arrow-link">
+        <span>View All Listings</span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </a>
+    </div>
+
+    <div class="featured-mosaic reveal">
+      {% if featured_items %}
+        {% for entry in featured_items %}
+          <a
+            href="{% url 'detail' entry.material.id %}"
+            class="mosaic-card {% if forloop.first %}mosaic-card--large{% elif forloop.last %}mosaic-card--tall{% endif %}"
+          >
+            <img
+              src="{{ entry.material.display_image_url }}"
+              alt="{{ entry.material.name }}"
+              loading="lazy"
+            >
+            <div class="mosaic-gradient">
+              <div class="mosaic-meta">
+                <span>{{ entry.material.quantity|floatformat:"-2" }} {{ entry.material.unit }}</span>
+                {% if entry.distance_km is not None %}
+                  <span>&bull; {{ entry.distance_km }} km away</span>
+                {% endif %}
+              </div>
+              <h3 class="mosaic-title">{{ entry.material.name }}</h3>
+              <div class="mosaic-foot">
+                <span>&#8377;{{ entry.material.selling_price|floatformat:0 }}</span>
+                <span aria-hidden="true">&rarr;</span>
+              </div>
+            </div>
+          </a>
+        {% endfor %}
+      {% else %}
+        <a href="{% url 'browse' %}?category=tiles" class="mosaic-card mosaic-card--large">
+          <img src="{% static 'images/materials/porcelain-tiles-1.jpg' %}" alt="Leftover porcelain floor tiles stacked neatly" loading="lazy">
+          <div class="mosaic-gradient">
+            <div class="mosaic-meta"><span>120 sq.ft &bull; 3.2 km away</span></div>
+            <h3 class="mosaic-title">Matte Porcelain Slab Tiles</h3>
+            <div class="mosaic-foot"><span>&#8377;4,800</span><span aria-hidden="true">&rarr;</span></div>
+          </div>
+        </a>
+        <a href="{% url 'browse' %}?category=cement" class="mosaic-card">
+          <img src="{% static 'images/materials/opc-cement-bags.jpg' %}" alt="Unopened cement bags on site pallet" loading="lazy">
+          <div class="mosaic-gradient">
+            <div class="mosaic-meta"><span>18 bags &bull; 5.4 km away</span></div>
+            <h3 class="mosaic-title">OPC 53 Grade Cement</h3>
+            <div class="mosaic-foot"><span>&#8377;5,400</span><span aria-hidden="true">&rarr;</span></div>
+          </div>
+        </a>
+        <a href="{% url 'browse' %}?category=bricks" class="mosaic-card">
+          <img src="{% static 'images/materials/red-clay-bricks.jpg' %}" alt="Stacked red clay bricks ready for pickup" loading="lazy">
+          <div class="mosaic-gradient">
+            <div class="mosaic-meta"><span>650 pcs &bull; 7.1 km away</span></div>
+            <h3 class="mosaic-title">Wire-Cut Clay Bricks</h3>
+            <div class="mosaic-foot"><span>&#8377;3,900</span><span aria-hidden="true">&rarr;</span></div>
+          </div>
+        </a>
+        <a href="{% url 'browse' %}?category=steel" class="mosaic-card mosaic-card--tall">
+          <img src="{% static 'images/materials/tmt-steel-rebar.jpg' %}" alt="Steel reinforcement bars bundled on site" loading="lazy">
+          <div class="mosaic-gradient">
+            <div class="mosaic-meta"><span>240 kg &bull; 4.6 km away</span></div>
+            <h3 class="mosaic-title">Fe550D TMT Rebar</h3>
+            <div class="mosaic-foot"><span>&#8377;11,200</span><span aria-hidden="true">&rarr;</span></div>
+          </div>
+        </a>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<section class="section-dark" aria-labelledby="categories-heading">
+  <div class="container">
+    <div class="section-head-row reveal">
+      <div>
+        <p class="eyebrow">CURATED CATEGORIES</p>
+        <h2 class="section-heading" id="categories-heading">Every Material, Nearby</h2>
+      </div>
+      <a href="{% url 'browse' %}" class="arrow-link">
+        <span>Browse All</span>
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+      </a>
+    </div>
+
+    <div class="category-grid reveal">
+      {% for cat in categories %}
+        <a href="{% url 'browse' %}?category={{ cat.slug }}" class="category-card">
+          <div class="category-icon" aria-hidden="true">
+            {% if cat.slug == 'tiles' %}
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="8" height="8"/><rect x="13" y="3" width="8" height="8"/><rect x="3" y="13" width="8" height="8"/><rect x="13" y="13" width="8" height="8"/></svg>
+            {% elif cat.slug == 'cement' %}
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M5 7h14l-1 13H6L5 7z"/><path d="M8 7V4h8v3"/></svg>
+            {% elif cat.slug == 'bricks' %}
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="5" width="18" height="6"/><rect x="3" y="13" width="8" height="6"/><rect x="13" y="13" width="8" height="6"/></svg>
+            {% elif cat.slug == 'steel' %}
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><line x1="4" y1="20" x2="20" y2="4"/><line x1="9" y1="20" x2="20" y2="9"/><line x1="4" y1="15" x2="15" y2="4"/></svg>
+            {% elif cat.slug == 'pipes' %}
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 8h10a4 4 0 0 1 4 4v8"/><path d="M4 12h10v8"/></svg>
+            {% else %}
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+            {% endif %}
+          </div>
+          <h3>{{ cat.label }}</h3>
+          <p>{{ cat.subtitle }}</p>
+        </a>
+      {% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="section-cream" id="how-it-works" aria-labelledby="how-heading">
+  <div class="container">
+    <div class="reveal">
+      <p class="eyebrow">HOW IT WORKS</p>
+      <h2 class="section-heading" id="how-heading">From Leftover To Savings In Five Steps</h2>
+    </div>
+
+    <div class="steps-track reveal">
+      <div class="step-node">
+        <div class="step-circle">01</div>
+        <div>
+          <h3>Post</h3>
+          <p>List surplus quantity, condition, up to 5 photos, and site pin.</p>
+        </div>
+      </div>
+      <div class="step-node">
+        <div class="step-circle">02</div>
+        <div>
+          <h3>Discover</h3>
+          <p>Filter nearby materials strictly within a 20 km driving radius.</p>
+        </div>
+      </div>
+      <div class="step-node">
+        <div class="step-circle">03</div>
+        <div>
+          <h3>Calculate</h3>
+          <p>Check bike, auto, or mini-truck fare vs retail price instantly.</p>
+        </div>
+      </div>
+      <div class="step-node">
+        <div class="step-circle">04</div>
+        <div>
+          <h3>Contact</h3>
+          <p>Call or message the seller directly on WhatsApp—zero middlemen.</p>
+        </div>
+      </div>
+      <div class="step-node">
+        <div class="step-circle">05</div>
+        <div>
+          <h3>Collect</h3>
+          <p>Inspect on site, load up locally, and keep material out of landfills.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section-dark" aria-labelledby="tips-heading">
+  <div class="container">
+    <div class="reveal">
+      <p class="eyebrow">BUYING SMART</p>
+      <h2 class="section-heading" id="tips-heading">Ideas. Savings. Reuse.</h2>
+    </div>
+
+    <div class="tips-grid reveal">
+      <article class="tip-card">
+        <div class="tip-img">
+          <img src="https://images.unsplash.com/photo-1589939705384-5185137a7f0f?auto=format&fit=crop&w=800&q=80" alt="Inspecting ceramic tile batch consistency" loading="lazy">
+        </div>
+        <div class="tip-body">
+          <h3>Match Shade &amp; Batch Codes</h3>
+          <p>When topping up tiles or pavers, inspect one sample in daylight and confirm calibre codes on the box.</p>
+        </div>
+      </article>
+
+      <article class="tip-card">
+        <div class="tip-img">
+          <img src="https://images.unsplash.com/photo-1586528116311-ad8dd3c8310d?auto=format&fit=crop&w=800&q=80" alt="Local utility transport loading materials" loading="lazy">
+        </div>
+        <div class="tip-body">
+          <h3>Pick the Right Transport Tier</h3>
+          <p>Small pipe or fitting runs pay off by bike or auto; reserve mini-trucks for heavy brick or cement lots.</p>
+        </div>
+      </article>
+
+      <article class="tip-card">
+        <div class="tip-img">
+          <img src="https://images.unsplash.com/photo-1541888946425-d81bb19240f5?auto=format&fit=crop&w=800&q=80" alt="Dry stored construction supplies" loading="lazy">
+        </div>
+        <div class="tip-body">
+          <h3>Verify Dry Storage First</h3>
+          <p>For opened cement or adhesive bags, check that sacks remain lump-free and stored off bare ground.</p>
+        </div>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section class="cta-band" aria-labelledby="cta-heading">
+  <div class="container cta-band-inner reveal">
+    <div>
+      <p class="eyebrow">TURN SURPLUS INTO VALUE</p>
+      <h2 class="section-heading" id="cta-heading">Got Materials Left Over?</h2>
+      <p class="section-lead">Clear site space and recover material cost from builders within 20 km.</p>
+    </div>
+    <a href="{% url 'sell' %}" class="btn btn-gold">Post Leftover Materials</a>
+  </div>
+</section>
+{% endblock %}

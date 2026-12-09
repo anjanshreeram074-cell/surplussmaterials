@@ -1,0 +1,128 @@
+{% extends "base.html" %}
+{% load static %}
+{% block title %}Browse Materials Within 20 km — BuildBack{% endblock %}
+
+{% block content %}
+<section class="filter-bar" aria-label="Search and filter listings">
+  <div class="container">
+    <form id="browse-filter-form" class="filter-form" method="get" action="{% url 'browse' %}">
+      <div class="field-group">
+        <label for="filter-q" class="skip-link">Keyword</label>
+        <input type="text" id="filter-q" name="q" value="{{ keyword }}" placeholder="Search tiles, cement, bricks, rebar...">
+      </div>
+
+      <div class="field-group">
+        <label for="filter-category" class="skip-link">Category</label>
+        <select id="filter-category" name="category">
+          <option value="">All Categories</option>
+          {% for slug, label in categories %}
+            <option value="{{ slug }}" {% if selected_category == slug %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="field-group">
+        <label for="filter-sort" class="skip-link">Sort by</label>
+        <select id="filter-sort" name="sort">
+          <option value="distance" {% if selected_sort == 'distance' %}selected{% endif %}>Nearest First (Road)</option>
+          <option value="price_asc" {% if selected_sort == 'price_asc' %}selected{% endif %}>Price: Low to High</option>
+          <option value="price_desc" {% if selected_sort == 'price_desc' %}selected{% endif %}>Price: High to Low</option>
+          <option value="newest" {% if selected_sort == 'newest' %}selected{% endif %}>Newest Posted</option>
+        </select>
+      </div>
+
+      <button type="submit" class="btn btn-gold btn-sm">Apply</button>
+
+      <input type="hidden" id="browse-lat" name="lat" value="{{ buyer_location.lat }}">
+      <input type="hidden" id="browse-lng" name="lng" value="{{ buyer_location.lng }}">
+      <input type="hidden" id="browse-address" name="address" value="{{ buyer_location.address }}">
+    </form>
+
+    <div class="location-bar">
+      <div>
+        Showing materials within <strong>20 km</strong> of
+        <strong id="active-location-label" class="text-gold">{{ buyer_location.address }}</strong>
+        {% if buyer_location.is_default %}
+          <span class="field-hint">(default area — refine with GPS or address)</span>
+        {% endif %}
+      </div>
+      <div class="location-controls">
+        <button type="button" id="use-gps-btn" class="btn btn-outline btn-sm">Use my location</button>
+        <input
+          type="text"
+          id="browse-address-input"
+          class="location-input"
+          placeholder="Change city or street..."
+          value="{{ buyer_location.address }}"
+          aria-label="Manual location search"
+        >
+        <button type="button" id="toggle-manual-coords" class="btn btn-outline btn-sm" title="Enter coordinates manually">Coords</button>
+      </div>
+    </div>
+
+    <div id="manual-coords-box" class="location-bar" hidden>
+      <div class="location-controls">
+        <label class="field-hint">Lat <input type="number" step="0.0001" id="manual-lat-input" class="location-input" style="min-width:110px" value="{{ buyer_location.lat }}"></label>
+        <label class="field-hint">Lng <input type="number" step="0.0001" id="manual-lng-input" class="location-input" style="min-width:110px" value="{{ buyer_location.lng }}"></label>
+        <button type="button" id="apply-manual-coords" class="btn btn-gold btn-sm">Set Coordinates</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="page-shell container">
+  <div class="section-head-row" style="margin-bottom: 1rem;">
+    <div>
+      <p class="eyebrow">20 KM LOCAL MARKETPLACE</p>
+      <h1 class="section-heading">Available Surplus Nearby</h1>
+    </div>
+    <p class="field-hint" id="results-count-label">{{ total_count }} listing{{ total_count|pluralize }} found</p>
+  </div>
+
+  <div id="browse-error" class="state-box" hidden>
+    <p style="margin-top: 0;">Could not load nearby listings right now.</p>
+    <button type="button" id="browse-retry-btn" class="btn btn-gold btn-sm">Retry Search</button>
+  </div>
+
+  <div id="browse-skeletons" class="listings-grid" hidden aria-hidden="true">
+    <div class="skeleton-card"></div>
+    <div class="skeleton-card"></div>
+    <div class="skeleton-card"></div>
+  </div>
+
+  <div id="browse-results-wrap">
+    {% if page_obj.object_list %}
+      <div class="listings-grid" id="listings-grid">
+        {% for item in page_obj.object_list %}
+          {% include "partials/listing_card.html" with item=item show_distance=True %}
+        {% endfor %}
+      </div>
+    {% else %}
+      <div class="state-box" id="browse-empty">
+        <h2 style="font-family: var(--font-display); margin-top: 0;">No surplus found within 20 km</h2>
+        <p class="section-lead" style="margin-inline: auto;">
+          Try broadening your keyword, clearing the category filter, or updating your location.
+        </p>
+        <div style="margin-top: 1.25rem; display: flex; justify-content: center; gap: 0.75rem; flex-wrap: wrap;">
+          <a href="{% url 'browse' %}" class="btn btn-outline btn-sm">Reset Filters</a>
+          <a href="{% url 'sell' %}" class="btn btn-gold btn-sm">Sell Leftover Materials</a>
+        </div>
+      </div>
+    {% endif %}
+  </div>
+
+  <nav class="pagination" id="browse-pagination" aria-label="Browse pagination" {% if page_obj.paginator.num_pages <= 1 %}hidden{% endif %}>
+    <button type="button" class="btn btn-outline btn-sm" data-page="{{ page_obj.number|add:'-1' }}" {% if not page_obj.has_previous %}disabled{% endif %}>&larr; Previous</button>
+    <span class="field-hint" id="pagination-status">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+    <button type="button" class="btn btn-outline btn-sm" data-page="{{ page_obj.number|add:'1' }}" {% if not page_obj.has_next %}disabled{% endif %}>Next &rarr;</button>
+  </nav>
+</section>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  window.BUILDBACK_MAPS_KEY = "{{ GOOGLE_MAPS_API_KEY|escapejs }}";
+</script>
+<script src="{% static 'js/maps.js' %}"></script>
+<script src="{% static 'js/browse.js' %}"></script>
+{% endblock %}

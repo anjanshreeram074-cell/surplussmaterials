@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Buy or Sell Materials — BuildBack{% endblock %}
+
+{% block content %}
+<section class="auth-wrap container">
+  <div class="card-surface auth-card">
+    <p class="eyebrow">CHOOSE YOUR PATH</p>
+    <h1 class="section-heading" style="font-size: 2.15rem;">What would you like to do?</h1>
+    <p class="section-lead" style="margin-bottom: 1.5rem; font-size: 0.92rem;">
+      Your account is ready, {{ user.name }}. Decide whether to browse materials to buy or post surplus materials to sell.
+    </p>
+
+    {% if form.errors %}
+      <div class="alert-inline" role="alert" style="margin-bottom: 1rem;">
+        Please select whether you want to buy or sell materials.
+      </div>
+    {% endif %}
+
+    <form method="post" class="form-grid" novalidate>
+      {% csrf_token %}
+      <div class="role-selector">
+        <button type="submit" name="role" value="buyer" class="role-choice-btn">
+          <strong>Buy Materials</strong>
+          <span class="field-hint">Find nearby surplus &amp; calculate transport savings</span>
+          <span class="role-choice-cta text-gold">Browse Deals &rarr;</span>
+        </button>
+
+        <button type="submit" name="role" value="seller" class="role-choice-btn">
+          <strong>Sell Materials</strong>
+          <span class="field-hint">Post leftover stock &amp; reach buyers within 20 km</span>
+          <span class="role-choice-cta text-gold">Post Surplus &rarr;</span>
+        </button>
+      </div>
+    </form>
+
+    <p class="field-hint" style="margin-top: 1.25rem; text-align: center;">
+      You can switch between buying and selling anytime from your account menu.
+    </p>
+  </div>
+</section>
+{% endblock %}

@@ -1,0 +1,53 @@
+from django.contrib import admin
+from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
+
+from .models import DistanceCache, Location, Material, MaterialImage, User
+
+
+@admin.register(User)
+class UserAdmin(BaseUserAdmin):
+    list_display = ("email", "name", "phone", "role", "is_active", "is_staff")
+    list_filter = ("role", "is_active", "is_staff")
+    search_fields = ("email", "name", "phone")
+    ordering = ("-date_joined",)
+
+    fieldsets = (
+        (None, {"fields": ("email", "password")}),
+        ("Profile", {"fields": ("name", "phone", "role")}),
+        ("Permissions", {"fields": ("is_active", "is_staff", "is_superuser", "groups", "user_permissions")}),
+        ("Important dates", {"fields": ("last_login", "date_joined")}),
+    )
+    add_fieldsets = (
+        (
+            None,
+            {
+                "classes": ("wide",),
+                "fields": ("email", "name", "phone", "role", "password1", "password2"),
+            },
+        ),
+    )
+
+
+class MaterialImageInline(admin.TabularInline):
+    model = MaterialImage
+    extra = 1
+
+
+@admin.register(Material)
+class MaterialAdmin(admin.ModelAdmin):
+    list_display = ("name", "category", "quantity", "unit", "selling_price", "condition", "status", "created_at")
+    list_filter = ("category", "condition", "status")
+    search_fields = ("name", "seller__name", "seller__email")
+    inlines = [MaterialImageInline]
+
+
+@admin.register(Location)
+class LocationAdmin(admin.ModelAdmin):
+    list_display = ("owner_type", "owner_id", "lat", "lng", "address")
+    list_filter = ("owner_type",)
+    search_fields = ("address",)
+
+
+@admin.register(DistanceCache)
+class DistanceCacheAdmin(admin.ModelAdmin):
+    list_display = ("origin_lat", "origin_lng", "dest_lat", "dest_lng", "km", "minutes", "expires_at")

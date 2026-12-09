@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Create Account — BuildBack{% endblock %}
+
+{% block content %}
+<section class="auth-wrap container">
+  <div class="card-surface auth-card">
+    <p class="eyebrow">JOIN LOCAL REUSE</p>
+    <h1 class="section-heading" style="font-size: 2.2rem;">Create Your Account</h1>
+    <p class="section-lead" style="margin-bottom: 1.5rem; font-size: 0.92rem;">
+      Register your account first, then choose whether you want to buy or sell materials.
+    </p>
+
+    {% if form.non_field_errors %}
+      <div class="alert-inline" role="alert" style="margin-bottom: 1rem;">
+        {{ form.non_field_errors|striptags }}
+      </div>
+    {% endif %}
+
+    <form method="post" class="form-grid" novalidate>
+      {% csrf_token %}
+
+      <div class="field-group">
+        <label for="{{ form.name.id_for_label }}">Full Name</label>
+        {{ form.name }}
+        {% if form.name.errors %}<p class="field-error">{{ form.name.errors|striptags }}</p>{% endif %}
+      </div>
+
+      <div class="form-row-2">
+        <div class="field-group">
+          <label for="{{ form.phone.id_for_label }}">Phone / WhatsApp</label>
+          {{ form.phone }}
+          {% if form.phone.errors %}<p class="field-error">{{ form.phone.errors|striptags }}</p>{% endif %}
+        </div>
+
+        <div class="field-group">
+          <label for="{{ form.email.id_for_label }}">Email</label>
+          {{ form.email }}
+          {% if form.email.errors %}<p class="field-error">{{ form.email.errors|striptags }}</p>{% endif %}
+        </div>
+      </div>
+
+      <div class="form-row-2">
+        <div class="field-group">
+          <label for="{{ form.password1.id_for_label }}">Password</label>
+          {{ form.password1 }}
+          {% if form.password1.errors %}<p class="field-error">{{ form.password1.errors|striptags }}</p>{% endif %}
+        </div>
+
+        <div class="field-group">
+          <label for="{{ form.password2.id_for_label }}">Confirm Password</label>
+          {{ form.password2 }}
+          {% if form.password2.errors %}<p class="field-error">{{ form.password2.errors|striptags }}</p>{% endif %}
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-gold btn-block">Create Account</button>
+    </form>
+
+    <p class="field-hint" style="margin-top: 1.25rem; text-align: center;">
+      Already registered? <a href="{% url 'login' %}" class="text-gold">Sign in</a>
+    </p>
+  </div>
+</section>
+{% endblock %}

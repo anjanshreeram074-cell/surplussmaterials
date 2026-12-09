@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}Sign In — BuildBack{% endblock %}
+
+{% block content %}
+<section class="auth-wrap container">
+  <div class="card-surface auth-card">
+    <p class="eyebrow">WELCOME BACK</p>
+    <h1 class="section-heading" style="font-size: 2.2rem;">Sign In to BuildBack</h1>
+    <p class="section-lead" style="margin-bottom: 1.5rem; font-size: 0.92rem;">
+      Access your saved location, post surplus materials, or manage active listings.
+    </p>
+
+    {% if form.non_field_errors %}
+      <div class="alert-inline" role="alert" style="margin-bottom: 1rem;">
+        {{ form.non_field_errors|striptags }}
+      </div>
+    {% endif %}
+
+    <form method="post" class="form-grid" novalidate>
+      {% csrf_token %}
+      {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
+
+      <div class="field-group">
+        <label for="{{ form.email.id_for_label }}">Email Address</label>
+        {{ form.email }}
+        {% if form.email.errors %}<p class="field-error">{{ form.email.errors|striptags }}</p>{% endif %}
+      </div>
+
+      <div class="field-group">
+        <label for="{{ form.password.id_for_label }}">Password</label>
+        {{ form.password }}
+        {% if form.password.errors %}<p class="field-error">{{ form.password.errors|striptags }}</p>{% endif %}
+      </div>
+
+      <button type="submit" class="btn btn-gold btn-block">Sign In</button>
+    </form>
+
+    <p class="field-hint" style="margin-top: 1.25rem; text-align: center;">
+      New to BuildBack? <a href="{% url 'register' %}" class="text-gold">Create an account</a>
+    </p>
+  </div>
+</section>
+{% endblock %}

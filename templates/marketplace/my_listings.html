@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% block title %}My Listings — BuildBack{% endblock %}
+
+{% block content %}
+<section class="page-shell container">
+  <div class="section-head-row">
+    <div>
+      <p class="eyebrow">SELLER DASHBOARD</p>
+      <h1 class="section-heading">My Material Listings</h1>
+    </div>
+    <a href="{% url 'sell' %}" class="btn btn-gold btn-sm">+ Post Material</a>
+  </div>
+
+  {% if page_obj.object_list %}
+    <div class="my-listings-list">
+      {% for mat in page_obj.object_list %}
+        <article class="my-listing-row">
+          <a href="{% url 'detail' mat.id %}" class="my-listing-thumb">
+            <img
+              src="{{ mat.display_image_url }}"
+              alt="{{ mat.name }}"
+              loading="lazy"
+            >
+          </a>
+
+          <div>
+            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+              <span class="status-pill {% if mat.status == 'available' %}status-pill--available{% else %}status-pill--sold{% endif %}">
+                {{ mat.get_status_display }}
+              </span>
+              <span class="field-hint">{{ mat.get_category_display }} &bull; {{ mat.condition }}</span>
+            </div>
+            <h2 style="margin: 0.35rem 0 0.25rem; font-family: var(--font-display); font-size: 1.45rem;">
+              <a href="{% url 'detail' mat.id %}">{{ mat.name }}</a>
+            </h2>
+            <p class="field-hint" style="margin: 0;">
+              &#8377;{{ mat.selling_price|floatformat:0 }} for {{ mat.quantity|floatformat:"-2" }} {{ mat.unit }}
+              &bull; Posted {{ mat.created_at|date:"d M Y" }}
+            </p>
+          </div>
+
+          <div class="my-listing-actions">
+            <a href="{% url 'edit_material' mat.id %}" class="btn btn-outline btn-sm">Edit</a>
+            {% if mat.status == 'available' %}
+              <form method="post" action="{% url 'mark_sold' mat.id %}">
+                {% csrf_token %}
+                <button type="submit" class="btn btn-outline btn-sm">Mark Sold</button>
+              </form>
+            {% endif %}
+            <button
+              type="button"
+              class="btn btn-danger btn-sm js-open-delete-modal"
+              data-delete-url="{% url 'delete_material' mat.id %}"
+              data-material-name="{{ mat.name }}"
+            >Delete</button>
+          </div>
+        </article>
+      {% endfor %}
+    </div>
+
+    {% if page_obj.paginator.num_pages > 1 %}
+      <nav class="pagination" aria-label="My listings pagination">
+        {% if page_obj.has_previous %}
+          <a href="?page={{ page_obj.previous_page_number }}" class="btn btn-outline btn-sm">&larr; Previous</a>
+        {% endif %}
+        <span class="field-hint">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        {% if page_obj.has_next %}
+          <a href="?page={{ page_obj.next_page_number }}" class="btn btn-outline btn-sm">Next &rarr;</a>
+        {% endif %}
+      </nav>
+    {% endif %}
+  {% else %}
+    <div class="state-box">
+      <h2 style="font-family: var(--font-display); margin-top: 0;">You have no listings yet</h2>
+      <p class="section-lead" style="margin-inline: auto;">
+        Post leftover tiles, cement, steel, or pipes so buyers within 20 km can find and collect them.
+      </p>
+      <a href="{% url 'sell' %}" class="btn btn-gold" style="margin-top: 1.25rem;">Post Your First Listing</a>
+    </div>
+  {% endif %}
+</section>
+
+<div class="modal-overlay" id="delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title" hidden>
+  <div class="modal-card">
+    <p class="eyebrow">CONFIRM REMOVAL</p>
+    <h2 id="delete-modal-title" style="margin: 0 0 0.5rem; font-family: var(--font-display); font-size: 1.7rem;">Delete Listing?</h2>
+    <p class="field-hint" id="delete-modal-desc" style="margin: 0 0 1.4rem;">
+      This will permanently remove the material listing and its pickup pin.
+    </p>
+    <form method="post" id="delete-modal-form" action="">
+      {% csrf_token %}
+      <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
+        <button type="button" class="btn btn-outline btn-sm" id="delete-modal-cancel">Cancel</button>
+        <button type="submit" class="btn btn-danger btn-sm">Delete Permanently</button>
+      </div>
+    </form>
+  </div>
+</div>
+{% endblock %}
+
+{% block extra_scripts %}
+<script>
+  (function () {
+    const modal = document.getElementById("delete-modal");
+    const form = document.getElementById("delete-modal-form");
+    const desc = document.getElementById("delete-modal-desc");
+    const cancelBtn = document.getElementById("delete-modal-cancel");
+    if (!modal || !form) return;
+
+    function closeModal() {
+      modal.hidden = true;
+    }
+
+    document.querySelectorAll(".js-open-delete-modal").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        form.action = btn.dataset.deleteUrl;
+        desc.textContent = `Delete "${btn.dataset.materialName}" permanently? This cannot be undone.`;
+        modal.hidden = false;
+        cancelBtn.focus();
+      });
+    });
+
+    cancelBtn.addEventListener("click", closeModal);
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && !modal.hidden) closeModal();
+    });
+  })();
+</script>
+{% endblock %}

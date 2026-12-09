@@ -1,0 +1,9 @@
+Django>=5.1,<6.1
+mysqlclient>=2.2.4
+cloudinary>=1.41.0
+python-dotenv>=1.0.1
+requests>=2.32.3
+Pillow>=11.0.0
+whitenoise>=6.8.2
+gunicorn>=23.0.0
+dj-database-url>=2.3.0
