@@ -20,7 +20,7 @@ services:
       - key: TRUST_PROXY_HEADERS
         value: "True"
       - key: ALLOW_VERCEL_PREVIEWS
-        value: "False"
+        value: "True"
       - key: ALLOWED_HOSTS
         value: ".onrender.com"
       - key: DATABASE_URL

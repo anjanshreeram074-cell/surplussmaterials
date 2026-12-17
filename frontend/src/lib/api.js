@@ -40,6 +40,11 @@ export async function apiFetch(path, options = {}) {
         ok: false,
         error: "Uploaded photos exceed the 4.5 MB request limit. Please select fewer or smaller images.",
       };
+    } else if (resp.status === 403) {
+      data = {
+        ok: false,
+        error: "Security verification (CSRF) failed. Please refresh the page and try again.",
+      };
     } else if (resp.status >= 502) {
       data = {
         ok: false,

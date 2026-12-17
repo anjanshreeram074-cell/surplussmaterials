@@ -245,6 +245,26 @@ class NextJsApiTests(TestCase):
         self.assertEqual(browse.status_code, 200)
         self.assertIn("vehicle_defaults", browse.json())
 
+    def test_csrf_allows_vercel_origin_over_https(self):
+        from django.test import Client
+
+        csrf_client = Client(enforce_csrf_checks=True)
+        with override_settings(CSRF_TRUSTED_ORIGINS=["https://*.vercel.app"]):
+            csrf_get = csrf_client.get(reverse("api_csrf"))
+            self.assertEqual(csrf_get.status_code, 200)
+            token = csrf_client.cookies["csrftoken"].value
+            login_resp = csrf_client.post(
+                reverse("api_login"),
+                data=json.dumps({"identifier": "apiseller@buildback.test", "password": "StrongPass#2026"}),
+                content_type="application/json",
+                HTTP_X_CSRFTOKEN=token,
+                HTTP_ORIGIN="https://surplussmaterials-2wig.vercel.app",
+                HTTP_REFERER="https://surplussmaterials-2wig.vercel.app/login/",
+                secure=True,
+            )
+        self.assertEqual(login_resp.status_code, 200)
+        self.assertTrue(login_resp.json()["ok"])
+
     @override_settings(
         EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
         FRONTEND_URL="https://surplussmaterials.vercel.app",

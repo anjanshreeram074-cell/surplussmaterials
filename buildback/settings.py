@@ -41,7 +41,10 @@ for _fe_url in _raw_frontend_urls:
     if _fe_url not in CSRF_TRUSTED_ORIGINS:
         CSRF_TRUSTED_ORIGINS.append(_fe_url)
 
-if os.getenv("ALLOW_VERCEL_PREVIEWS", "False").lower() in ("true", "1", "yes"):
+_default_allow_vercel = (
+    "True" if (os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RENDER") or not DEBUG) else "False"
+)
+if os.getenv("ALLOW_VERCEL_PREVIEWS", _default_allow_vercel).lower() in ("true", "1", "yes"):
     if "https://*.vercel.app" not in CSRF_TRUSTED_ORIGINS:
         CSRF_TRUSTED_ORIGINS.append("https://*.vercel.app")
 
