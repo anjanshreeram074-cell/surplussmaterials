@@ -27,10 +27,12 @@ services:
         fromDatabase:
           name: buildback-db
           property: connectionString
+      - key: ALLOW_LOCAL_MEDIA
+        value: "True"
       - key: FRONTEND_URL
-        value: https://buildback-web.onrender.com
+        value: https://surplussmaterials-2wig.vercel.app
       - key: CSRF_TRUSTED_ORIGINS
-        value: https://buildback-web.onrender.com,https://buildback-api.onrender.com
+        value: https://surplussmaterials-2wig.vercel.app,https://buildback-api.onrender.com
       - key: GOOGLE_MAPS_API_KEY
         sync: false
       - key: GOOGLE_MAPS_SERVER_API_KEY
