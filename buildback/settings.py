@@ -26,10 +26,63 @@ CSRF_TRUSTED_ORIGINS = [
     origin.strip()
     for origin in os.getenv(
         "CSRF_TRUSTED_ORIGINS",
-        "http://localhost:8000,http://127.0.0.1:8000",
+        "http://localhost:8000,http://127.0.0.1:8000,http://localhost:3000,http://127.0.0.1:3000",
     ).split(",")
     if origin.strip()
 ]
+
+_raw_frontend_urls = [
+    url.strip().rstrip("/")
+    for url in os.getenv("FRONTEND_URL", "http://localhost:3000").split(",")
+    if url.strip()
+]
+FRONTEND_URL = _raw_frontend_urls[0] if _raw_frontend_urls else "http://localhost:3000"
+for _fe_url in _raw_frontend_urls:
+    if _fe_url not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_fe_url)
+
+if os.getenv("ALLOW_VERCEL_PREVIEWS", "False").lower() in ("true", "1", "yes"):
+    if "https://*.vercel.app" not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append("https://*.vercel.app")
+
+# Auto-register Render domains when deployed on Render
+_render_host = os.getenv("RENDER_EXTERNAL_HOSTNAME", "").strip()
+if _render_host:
+    if _render_host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_render_host)
+    _render_origin = f"https://{_render_host}"
+    if _render_origin not in CSRF_TRUSTED_ORIGINS:
+        CSRF_TRUSTED_ORIGINS.append(_render_origin)
+if os.getenv("RENDER") and ".onrender.com" not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(".onrender.com")
+
+# Auto-register Vercel domains when deployed on Vercel
+for _vercel_env in ("VERCEL_URL", "VERCEL_PROJECT_PRODUCTION_URL"):
+    _vercel_host = os.getenv(_vercel_env, "").strip()
+    if _vercel_host:
+        if _vercel_host not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_vercel_host)
+        _vercel_origin = f"https://{_vercel_host}"
+        if _vercel_origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(_vercel_origin)
+if os.getenv("VERCEL") and ".vercel.app" not in ALLOWED_HOSTS:
+    ALLOWED_HOSTS.append(".vercel.app")
+
+# Auto-register Railway domains when deployed on Railway
+for _rail_env in ("RAILWAY_PUBLIC_DOMAIN", "RAILWAY_PRIVATE_DOMAIN"):
+    _rail_host = os.getenv(_rail_env, "").strip()
+    if _rail_host and _rail_host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_rail_host)
+    if _rail_env == "RAILWAY_PUBLIC_DOMAIN" and _rail_host:
+        _rail_origin = f"https://{_rail_host}"
+        if _rail_origin not in CSRF_TRUSTED_ORIGINS:
+            CSRF_TRUSTED_ORIGINS.append(_rail_origin)
+if os.getenv("RAILWAY_ENVIRONMENT"):
+    for _wild in (".up.railway.app", ".railway.internal"):
+        if _wild not in ALLOWED_HOSTS:
+            ALLOWED_HOSTS.append(_wild)
+
+TRUST_PROXY_HEADERS = os.getenv("TRUST_PROXY_HEADERS", "False").lower() in ("true", "1", "yes")
 
 INSTALLED_APPS = [
     "django.contrib.admin",
@@ -50,6 +103,7 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    "buildback.middleware.SecurityHeadersMiddleware",
 ]
 
 ROOT_URLCONF = "buildback.urls"
@@ -86,17 +140,23 @@ if DATABASE_URL:
 else:
     DATABASES = {
         "default": {
-            "ENGINE": "django.db.backends.mysql",
+            "ENGINE": "django.db.backends.postgresql",
             "NAME": os.getenv("DB_NAME", "buildback"),
-            "USER": os.getenv("DB_USER", "root"),
+            "USER": os.getenv("DB_USER", "postgres"),
             "PASSWORD": os.getenv("DB_PASSWORD", ""),
             "HOST": os.getenv("DB_HOST", "127.0.0.1"),
-            "PORT": os.getenv("DB_PORT", "3306"),
+            "PORT": os.getenv("DB_PORT", "5432"),
             "CONN_MAX_AGE": 600,
-            "OPTIONS": {
-                "charset": "utf8mb4",
-                "init_command": "SET sql_mode='STRICT_TRANS_TABLES'",
-            },
+            "CONN_HEALTH_CHECKS": True,
+        }
+    }
+
+REDIS_URL = os.getenv("REDIS_URL", "").strip()
+if REDIS_URL:
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": REDIS_URL,
         }
     }
 
@@ -163,8 +223,22 @@ if CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET:
     )
 
 # Marketplace and calculator settings
+CURRENCY_SYMBOL = os.getenv("CURRENCY_SYMBOL", "₹")
 SEARCH_RADIUS_KM = float(os.getenv("SEARCH_RADIUS_KM", "20"))
 DISTANCE_CACHE_DAYS = int(os.getenv("DISTANCE_CACHE_DAYS", "7"))
+PASSWORD_RESET_TIMEOUT = 3600  # 1 hour
+
+# Email configuration (uses console output locally when EMAIL_HOST is unset)
+EMAIL_HOST = os.getenv("EMAIL_HOST", "").strip()
+if EMAIL_HOST:
+    EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
+    EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
+    EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
+    EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
+    EMAIL_USE_TLS = os.getenv("EMAIL_USE_TLS", "True").lower() in ("true", "1", "yes")
+else:
+    EMAIL_BACKEND = "django.core.mail.backends.console.EmailBackend"
+DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "BuildBack <no-reply@buildback.local>")
 MAX_UPLOAD_IMAGES = 5
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 ALLOWED_IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")
@@ -179,8 +253,43 @@ CONTACT_EMAIL = os.getenv("CONTACT_EMAIL", "hello@buildback.local")
 CONTACT_PHONE = os.getenv("CONTACT_PHONE", "+91 98765 43210")
 CONTACT_ADDRESS = os.getenv("CONTACT_ADDRESS", "Bengaluru, India")
 
+# Session, cookie, and header hardening
+SESSION_COOKIE_HTTPONLY = True
+SESSION_COOKIE_SAMESITE = "Lax"
+SESSION_COOKIE_AGE = 60 * 60 * 12  # 12 hours
+CSRF_COOKIE_SAMESITE = "Lax"
+SECURE_CONTENT_TYPE_NOSNIFF = True
+X_FRAME_OPTIONS = "DENY"
+SECURE_REFERRER_POLICY = "strict-origin-when-cross-origin"
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "security": {
+            "format": "[{asctime}] {levelname} {name}: {message}",
+            "style": "{",
+        },
+    },
+    "handlers": {
+        "console": {
+            "class": "logging.StreamHandler",
+            "formatter": "security",
+        },
+    },
+    "loggers": {
+        "marketplace.security": {
+            "handlers": ["console"],
+            "level": "INFO",
+            "propagate": False,
+        },
+    },
+}
+
 if not DEBUG:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    SECURE_SSL_REDIRECT = os.getenv("SECURE_SSL_REDIRECT", "True").lower() in ("true", "1", "yes")
+    SECURE_REDIRECT_EXEMPT = [r"^api/health/$"]
     SESSION_COOKIE_SECURE = True
     CSRF_COOKIE_SECURE = True
     SECURE_BROWSER_XSS_FILTER = True

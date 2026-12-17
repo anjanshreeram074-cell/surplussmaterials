@@ -1,13 +1,14 @@
 {% extends "base.html" %}
-{% block title %}Buy or Sell Materials — BuildBack{% endblock %}
+{% block title %}Buy or Sell — BuildBack{% endblock %}
+{% block page_title %}Choose your role{% endblock %}
 
 {% block content %}
-<section class="auth-wrap container">
-  <div class="card-surface auth-card">
+<section class="auth-wrap">
+  <div class="card">
     <p class="eyebrow">CHOOSE YOUR PATH</p>
-    <h1 class="section-heading" style="font-size: 2.15rem;">What would you like to do?</h1>
-    <p class="section-lead" style="margin-bottom: 1.5rem; font-size: 0.92rem;">
-      Your account is ready, {{ user.name }}. Decide whether to browse materials to buy or post surplus materials to sell.
+    <h2 class="card-title" style="font-size: 24px;">What would you like to do?</h2>
+    <p class="label-muted" style="margin: 0.35rem 0 1.25rem;">
+      Your account is ready, {{ user.name }}. Switch between buying and selling anytime.
     </p>
 
     {% if form.errors %}
@@ -22,20 +23,16 @@
         <button type="submit" name="role" value="buyer" class="role-choice-btn">
           <strong>Buy Materials</strong>
           <span class="field-hint">Find nearby surplus &amp; calculate transport savings</span>
-          <span class="role-choice-cta text-gold">Browse Deals &rarr;</span>
+          <span style="font-size: 13px; font-weight: 500;">Browse deals &rarr;</span>
         </button>
 
         <button type="submit" name="role" value="seller" class="role-choice-btn">
           <strong>Sell Materials</strong>
           <span class="field-hint">Post leftover stock &amp; reach buyers within 20 km</span>
-          <span class="role-choice-cta text-gold">Post Surplus &rarr;</span>
+          <span style="font-size: 13px; font-weight: 500;">Post surplus &rarr;</span>
         </button>
       </div>
     </form>
-
-    <p class="field-hint" style="margin-top: 1.25rem; text-align: center;">
-      You can switch between buying and selling anytime from your account menu.
-    </p>
   </div>
 </section>
 {% endblock %}

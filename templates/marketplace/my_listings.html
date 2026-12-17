@@ -1,14 +1,58 @@
 {% extends "base.html" %}
+{% load static %}
 {% block title %}My Listings — BuildBack{% endblock %}
+{% block page_title %}My listings{% endblock %}
 
 {% block content %}
-<section class="page-shell container">
-  <div class="section-head-row">
-    <div>
-      <p class="eyebrow">SELLER DASHBOARD</p>
-      <h1 class="section-heading">My Material Listings</h1>
+<div class="dash-stack">
+  <section class="kpi-grid" aria-label="Seller summary metrics">
+    <article class="card card--lime kpi-card">
+      <div class="kpi-card-top">
+        <span>Active Listings</span>
+      </div>
+      <div class="big-metric">{{ dashboard.active_count }}<span class="big-metric-unit">live</span></div>
+      <div><span class="delta-pill delta-pill--lime">Visible within 20 km</span></div>
+    </article>
+
+    <article class="card kpi-card">
+      <div class="kpi-card-top">
+        <span>Marked Sold</span>
+      </div>
+      <div class="big-metric">{{ dashboard.sold_count }}<span class="big-metric-unit">closed</span></div>
+      <div><span class="delta-pill delta-pill--ochre">Completed deals</span></div>
+    </article>
+
+    <article class="card kpi-card">
+      <div class="kpi-card-top">
+        <span>Inventory Value</span>
+      </div>
+      <div class="big-metric">{{ CURRENCY_SYMBOL }}{{ dashboard.active_value|floatformat:0 }}</div>
+      <div><span class="delta-pill delta-pill--green">Active asking total</span></div>
+    </article>
+
+    <article class="card kpi-card">
+      <div class="kpi-card-top">
+        <span>Avg. Discount</span>
+      </div>
+      <div class="big-metric">{{ dashboard.avg_discount }}%</div>
+      <div><span class="delta-pill delta-pill--green">Below retail</span></div>
+    </article>
+  </section>
+
+  <div class="browse-toolbar">
+    <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;" role="navigation" aria-label="Filter listings by status">
+      <a href="{% url 'my_listings' %}" class="btn btn-sm {% if status_filter == 'all' %}btn-primary{% else %}btn-secondary{% endif %}">
+        All ({{ dashboard.total_count }})
+      </a>
+      <a href="{% url 'my_listings' %}?status=available" class="btn btn-sm {% if status_filter == 'available' %}btn-primary{% else %}btn-secondary{% endif %}">
+        Available ({{ dashboard.active_count }})
+      </a>
+      <a href="{% url 'my_listings' %}?status=sold" class="btn btn-sm {% if status_filter == 'sold' %}btn-primary{% else %}btn-secondary{% endif %}">
+        Sold ({{ dashboard.sold_count }})
+      </a>
     </div>
-    <a href="{% url 'sell' %}" class="btn btn-gold btn-sm">+ Post Material</a>
+
+    <a href="{% url 'sell' %}" class="btn btn-primary btn-sm">+ Post Material</a>
   </div>
 
   {% if page_obj.object_list %}
@@ -16,35 +60,44 @@
       {% for mat in page_obj.object_list %}
         <article class="my-listing-row">
           <a href="{% url 'detail' mat.id %}" class="my-listing-thumb">
-            <img
-              src="{{ mat.display_image_url }}"
-              alt="{{ mat.name }}"
-              loading="lazy"
-            >
+            {% if mat.display_image_url %}
+              <img src="{{ mat.display_image_url }}" alt="{{ mat.name }}" loading="lazy">
+            {% else %}
+              <div class="category-placeholder category-placeholder--{{ mat.category }} category-placeholder--compact">
+                {% include "partials/category_icon.html" with category=mat.category %}
+                <span class="category-placeholder-label">No photo yet</span>
+              </div>
+            {% endif %}
           </a>
 
           <div>
-            <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
               <span class="status-pill {% if mat.status == 'available' %}status-pill--available{% else %}status-pill--sold{% endif %}">
                 {{ mat.get_status_display }}
               </span>
-              <span class="field-hint">{{ mat.get_category_display }} &bull; {{ mat.condition }}</span>
+              <span class="cond-chip cond-chip--{{ mat.condition|lower }}">{{ mat.condition }}</span>
+              <span class="label-muted">{{ mat.get_category_display }}</span>
             </div>
-            <h2 style="margin: 0.35rem 0 0.25rem; font-family: var(--font-display); font-size: 1.45rem;">
+            <h2 class="card-title" style="margin: 0.35rem 0 0.2rem;">
               <a href="{% url 'detail' mat.id %}">{{ mat.name }}</a>
             </h2>
-            <p class="field-hint" style="margin: 0;">
-              &#8377;{{ mat.selling_price|floatformat:0 }} for {{ mat.quantity|floatformat:"-2" }} {{ mat.unit }}
+            <p class="label-muted" style="margin: 0;">
+              <strong style="color: var(--text);">{{ CURRENCY_SYMBOL }}{{ mat.selling_price|floatformat:0 }}</strong>
+              for {{ mat.quantity|floatformat:"-2" }} {{ mat.unit }}
+              ({{ CURRENCY_SYMBOL }}{{ mat.unit_selling_price }}/{{ mat.unit }} &bull; {{ mat.savings_percent }}% off)
               &bull; Posted {{ mat.created_at|date:"d M Y" }}
             </p>
+            {% if mat.pickup_location and mat.pickup_location.address %}
+              <p class="label-muted" style="margin: 0.2rem 0 0;">Pickup: {{ mat.pickup_location.address|truncatechars:64 }}</p>
+            {% endif %}
           </div>
 
           <div class="my-listing-actions">
-            <a href="{% url 'edit_material' mat.id %}" class="btn btn-outline btn-sm">Edit</a>
+            <a href="{% url 'edit_material' mat.id %}" class="btn btn-secondary btn-sm">Edit</a>
             {% if mat.status == 'available' %}
               <form method="post" action="{% url 'mark_sold' mat.id %}">
                 {% csrf_token %}
-                <button type="submit" class="btn btn-outline btn-sm">Mark Sold</button>
+                <button type="submit" class="btn btn-secondary btn-sm">Mark Sold</button>
               </form>
             {% endif %}
             <button
@@ -61,36 +114,36 @@
     {% if page_obj.paginator.num_pages > 1 %}
       <nav class="pagination" aria-label="My listings pagination">
         {% if page_obj.has_previous %}
-          <a href="?page={{ page_obj.previous_page_number }}" class="btn btn-outline btn-sm">&larr; Previous</a>
+          <a href="?page={{ page_obj.previous_page_number }}&status={{ status_filter }}" class="btn btn-secondary btn-sm">&larr; Previous</a>
         {% endif %}
-        <span class="field-hint">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        <span class="label-muted">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
         {% if page_obj.has_next %}
-          <a href="?page={{ page_obj.next_page_number }}" class="btn btn-outline btn-sm">Next &rarr;</a>
+          <a href="?page={{ page_obj.next_page_number }}&status={{ status_filter }}" class="btn btn-secondary btn-sm">Next &rarr;</a>
         {% endif %}
       </nav>
     {% endif %}
   {% else %}
     <div class="state-box">
-      <h2 style="font-family: var(--font-display); margin-top: 0;">You have no listings yet</h2>
-      <p class="section-lead" style="margin-inline: auto;">
-        Post leftover tiles, cement, steel, or pipes so buyers within 20 km can find and collect them.
+      <h2 class="card-title" style="margin-bottom: 0.4rem;">No listings in this view</h2>
+      <p class="label-muted" style="margin: 0 auto 1rem; max-width: 420px;">
+        Post leftover tiles, cement, bricks, steel, or pipes so buyers within 20 km can find and collect them.
       </p>
-      <a href="{% url 'sell' %}" class="btn btn-gold" style="margin-top: 1.25rem;">Post Your First Listing</a>
+      <a href="{% url 'sell' %}" class="btn btn-primary btn-sm">Post Your First Listing</a>
     </div>
   {% endif %}
-</section>
+</div>
 
 <div class="modal-overlay" id="delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-modal-title" hidden>
   <div class="modal-card">
     <p class="eyebrow">CONFIRM REMOVAL</p>
-    <h2 id="delete-modal-title" style="margin: 0 0 0.5rem; font-family: var(--font-display); font-size: 1.7rem;">Delete Listing?</h2>
-    <p class="field-hint" id="delete-modal-desc" style="margin: 0 0 1.4rem;">
+    <h2 id="delete-modal-title" class="card-title" style="margin-bottom: 0.4rem;">Delete Listing?</h2>
+    <p class="label-muted" id="delete-modal-desc" style="margin: 0 0 1.25rem;">
       This will permanently remove the material listing and its pickup pin.
     </p>
     <form method="post" id="delete-modal-form" action="">
       {% csrf_token %}
-      <div style="display: flex; justify-content: flex-end; gap: 0.75rem;">
-        <button type="button" class="btn btn-outline btn-sm" id="delete-modal-cancel">Cancel</button>
+      <div style="display: flex; justify-content: flex-end; gap: 0.65rem;">
+        <button type="button" class="btn btn-secondary btn-sm" id="delete-modal-cancel">Cancel</button>
         <button type="submit" class="btn btn-danger btn-sm">Delete Permanently</button>
       </div>
     </form>
@@ -99,34 +152,5 @@
 {% endblock %}
 
 {% block extra_scripts %}
-<script>
-  (function () {
-    const modal = document.getElementById("delete-modal");
-    const form = document.getElementById("delete-modal-form");
-    const desc = document.getElementById("delete-modal-desc");
-    const cancelBtn = document.getElementById("delete-modal-cancel");
-    if (!modal || !form) return;
-
-    function closeModal() {
-      modal.hidden = true;
-    }
-
-    document.querySelectorAll(".js-open-delete-modal").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        form.action = btn.dataset.deleteUrl;
-        desc.textContent = `Delete "${btn.dataset.materialName}" permanently? This cannot be undone.`;
-        modal.hidden = false;
-        cancelBtn.focus();
-      });
-    });
-
-    cancelBtn.addEventListener("click", closeModal);
-    modal.addEventListener("click", (e) => {
-      if (e.target === modal) closeModal();
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && !modal.hidden) closeModal();
-    });
-  })();
-</script>
+<script src="{% static 'js/my_listings.js' %}"></script>
 {% endblock %}

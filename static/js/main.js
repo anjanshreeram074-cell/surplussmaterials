@@ -10,19 +10,46 @@
     return input ? input.value : "";
   }
 
+  function getCurrency() {
+    return (document.body && document.body.dataset && document.body.dataset.currency) || "₹";
+  }
+
   window.BuildBack = {
     getCsrfToken,
+    getCurrency,
     reducedMotion,
   };
 
-  // Sticky header transparency over hero -> solid on scroll
+  // Apply dynamic chart bar widths cleanly without inline style template interpolation
+  document.querySelectorAll("[data-width-pct]").forEach((el) => {
+    const pct = parseFloat(el.dataset.widthPct);
+    if (!Number.isNaN(pct)) {
+      el.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+    }
+  });
+
+  // Topbar shadow on scroll
   const header = document.getElementById("site-header");
-  if (header && header.classList.contains("site-header--hero")) {
+  if (header) {
     const syncHeader = () => {
-      header.classList.toggle("is-scrolled", window.scrollY > 36);
+      header.classList.toggle("is-scrolled", window.scrollY > 12);
     };
     syncHeader();
     window.addEventListener("scroll", syncHeader, { passive: true });
+  }
+
+  // Quick search icon button -> focus Browse input or navigate to Browse
+  const quickSearchBtn = document.getElementById("quick-search-btn");
+  if (quickSearchBtn) {
+    quickSearchBtn.addEventListener("click", () => {
+      const browseInput = document.getElementById("filter-q");
+      if (browseInput) {
+        browseInput.focus();
+        browseInput.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+      } else if (quickSearchBtn.dataset.browseUrl) {
+        window.location.href = quickSearchBtn.dataset.browseUrl;
+      }
+    });
   }
 
   // Mobile slide-in menu
@@ -123,49 +150,13 @@
             }
           });
         },
-        { threshold: 0.12 }
+        { threshold: 0.1 }
       );
       reveals.forEach((el) => revealObserver.observe(el));
     }
   }
 
-  // Active nav highlight for Home section anchors via IntersectionObserver
-  const sectionLinks = document.querySelectorAll("[data-section-link]");
-  const homeNavLink = document.querySelector("[data-nav-home]");
-  if (sectionLinks.length && "IntersectionObserver" in window) {
-    const tracked = [];
-    sectionLinks.forEach((link) => {
-      const id = link.getAttribute("data-section-link");
-      const sec = id ? document.getElementById(id) : null;
-      if (sec) tracked.push({ sec, link });
-    });
-
-    if (tracked.length) {
-      const sectionObserver = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((entry) => {
-            const match = tracked.find((t) => t.sec === entry.target);
-            if (!match) return;
-            if (entry.isIntersecting) {
-              sectionLinks.forEach((l) => l.classList.remove("is-active"));
-              if (homeNavLink) homeNavLink.classList.remove("is-active");
-              match.link.classList.add("is-active");
-            } else {
-              match.link.classList.remove("is-active");
-              const anyActive = Array.from(sectionLinks).some((l) => l.classList.contains("is-active"));
-              if (!anyActive && homeNavLink && window.location.pathname === "/") {
-                homeNavLink.classList.add("is-active");
-              }
-            }
-          });
-        },
-        { rootMargin: "-35% 0px -45% 0px", threshold: 0.05 }
-      );
-      tracked.forEach(({ sec }) => sectionObserver.observe(sec));
-    }
-  }
-
-  // Count-up animation for hero stats bar
+  // Count-up animation on KPI numbers
   const countEls = document.querySelectorAll("[data-countup]");
   if (countEls.length) {
     const animateCount = (el) => {
@@ -177,7 +168,7 @@
         el.textContent = `${target}${suffix}`;
         return;
       }
-      const duration = 900;
+      const duration = 700;
       const start = performance.now();
       const tick = (now) => {
         const progress = Math.min((now - start) / duration, 1);
@@ -198,17 +189,11 @@
             }
           });
         },
-        { threshold: 0.3 }
+        { threshold: 0.25 }
       );
       countEls.forEach((el) => statObs.observe(el));
     } else {
       countEls.forEach(animateCount);
     }
   }
-
-  // Arrow nudge helper for keyboard focus
-  document.querySelectorAll(".arrow-link").forEach((el) => {
-    el.addEventListener("mouseenter", () => el.classList.add("is-nudged"));
-    el.addEventListener("mouseleave", () => el.classList.remove("is-nudged"));
-  });
 })();

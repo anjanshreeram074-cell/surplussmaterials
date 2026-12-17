@@ -8,6 +8,16 @@ from django.contrib.auth.password_validation import validate_password
 from .models import Material, User
 
 
+def normalize_phone_digits(raw_phone: str) -> str:
+    """Normalize phone number into canonical digits for lookup and deduplication."""
+    digits = re.sub(r"\D", "", raw_phone or "")
+    if len(digits) == 10:
+        return f"91{digits}"
+    if len(digits) == 11 and digits.startswith("0"):
+        return f"91{digits[1:]}"
+    return digits
+
+
 class RegisterForm(forms.Form):
     name = forms.CharField(
         max_length=120,
@@ -37,9 +47,15 @@ class RegisterForm(forms.Form):
 
     def clean_phone(self):
         raw_phone = self.cleaned_data["phone"].strip()
+        if not re.fullmatch(r"[+\d\s\-().]{10,20}", raw_phone):
+            raise forms.ValidationError("Enter a valid phone number using digits, +, spaces, or hyphens.")
         digits = re.sub(r"\D", "", raw_phone)
         if len(digits) < 10 or len(digits) > 15:
             raise forms.ValidationError("Enter a valid phone number (10 to 15 digits).")
+        canonical = normalize_phone_digits(raw_phone)
+        for existing_phone in User.objects.values_list("phone", flat=True):
+            if normalize_phone_digits(existing_phone) == canonical:
+                raise forms.ValidationError("An account with this phone number already exists.")
         return raw_phone
 
     def clean_email(self):
@@ -75,8 +91,16 @@ class RoleChoiceForm(forms.Form):
 
 
 class LoginForm(forms.Form):
-    email = forms.EmailField(
-        widget=forms.EmailInput(attrs={"placeholder": "you@example.com", "autocomplete": "email"}),
+    email = forms.CharField(
+        label="Email or Phone Number",
+        max_length=254,
+        widget=forms.TextInput(
+            attrs={
+                "placeholder": "you@example.com or 9876543210",
+                "autocomplete": "username",
+                "autofocus": "autofocus",
+            }
+        ),
     )
     password = forms.CharField(
         widget=forms.PasswordInput(attrs={"placeholder": "Your password", "autocomplete": "current-password"}),
@@ -89,15 +113,39 @@ class LoginForm(forms.Form):
 
     def clean(self):
         cleaned = super().clean()
-        email = cleaned.get("email", "").strip().lower()
+        raw_ident = (cleaned.get("email") or "").strip()
         password = cleaned.get("password")
-        if email and password:
-            user = authenticate(self.request, username=email, password=password)
-            if user is None:
-                raise forms.ValidationError("Invalid email or password.")
-            if not user.is_active:
-                raise forms.ValidationError("This account is inactive.")
-            self.user_cache = user
+        if not raw_ident or not password:
+            return cleaned
+
+        auth_username = None
+        if "@" in raw_ident:
+            email_field = forms.EmailField()
+            email = email_field.clean(raw_ident).lower()
+            matched_user = User.objects.filter(email__iexact=email).first()
+            auth_username = matched_user.email if matched_user else email
+        else:
+            if not re.fullmatch(r"[+\d\s\-().]{10,20}", raw_ident):
+                raise forms.ValidationError("Enter a valid email address or 10-to-15-digit phone number.")
+            digits = re.sub(r"\D", "", raw_ident)
+            if len(digits) < 10 or len(digits) > 15:
+                raise forms.ValidationError("Enter a valid email address or 10-to-15-digit phone number.")
+            canonical = normalize_phone_digits(raw_ident)
+            matches = [
+                u for u in User.objects.only("id", "email", "phone", "is_active")
+                if normalize_phone_digits(u.phone) == canonical
+            ]
+            if len(matches) > 1:
+                raise forms.ValidationError("Multiple accounts use this phone number. Please sign in with your email.")
+            if len(matches) == 1:
+                auth_username = matches[0].email
+
+        user = authenticate(self.request, username=auth_username, password=password) if auth_username else None
+        if user is None:
+            raise forms.ValidationError("Invalid email/phone or password.")
+        if not user.is_active:
+            raise forms.ValidationError("This account is inactive.")
+        self.user_cache = user
         return cleaned
 
     def get_user(self):
@@ -130,6 +178,13 @@ class MaterialForm(forms.ModelForm):
                 "autocomplete": "off",
             }
         ),
+    )
+    confirm_actual_photos = forms.BooleanField(
+        required=True,
+        label="These photos show the actual material I am selling.",
+        error_messages={
+            "required": "Please confirm that these photos show the actual material you are selling."
+        },
     )
 
     class Meta:
@@ -168,10 +223,21 @@ class MaterialForm(forms.ModelForm):
             raise forms.ValidationError("Enter a unit (e.g., bags, sq.ft, pieces).")
         return unit
 
+    def clean_address(self):
+        address = self.cleaned_data.get("address", "")
+        return re.sub(r"[\x00-\x1f\x7f]", "", address).strip()
+
     def clean(self):
         cleaned = super().clean()
+        quantity = cleaned.get("quantity")
         original = cleaned.get("original_price")
         selling = cleaned.get("selling_price")
+        if quantity is not None and quantity > Decimal("1000000"):
+            self.add_error("quantity", "Quantity cannot exceed 1,000,000.")
+        if original is not None and original > Decimal("50000000"):
+            self.add_error("original_price", "Original price exceeds the maximum allowed amount.")
+        if selling is not None and selling > Decimal("50000000"):
+            self.add_error("selling_price", "Selling price exceeds the maximum allowed amount.")
         if original is not None and selling is not None and selling > original:
             self.add_error("selling_price", "Selling price should not exceed the original price.")
         return cleaned

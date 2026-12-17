@@ -4,8 +4,15 @@ __pycache__/
 *.py[cod]
 *$py.class
 .env
+.env*.local
+frontend/.env
+frontend/.env*.local
+!.env.example
+!frontend/.env.example
 db.sqlite3
 staticfiles/
 media/
 .DS_Store
 *.log
+frontend/node_modules/
+frontend/.next/

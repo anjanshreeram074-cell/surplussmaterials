@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from decimal import Decimal
+import math
 from typing import Optional
 
 from django.conf import settings
@@ -27,7 +28,7 @@ def resolve_buyer_location(request, lat_param=None, lng_param=None, address_para
         try:
             lat = float(lat_param)
             lng = float(lng_param)
-            if -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
+            if math.isfinite(lat) and math.isfinite(lng) and -90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0:
                 loc = {
                     "lat": lat,
                     "lng": lng,
@@ -88,7 +89,7 @@ def search_materials(
 
     from django.db import connection
 
-    if connection.vendor == "mysql":
+    if connection.vendor in ("mysql", "postgresql"):
         haversine_sql = (
             "6371 * ACOS(LEAST(1.0, GREATEST(-1.0, "
             "COS(RADIANS(%s)) * COS(RADIANS(lat)) * COS(RADIANS(lng) - RADIANS(%s)) "

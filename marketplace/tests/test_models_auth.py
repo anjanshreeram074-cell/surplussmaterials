@@ -1,6 +1,10 @@
 from decimal import Decimal
 
+import re
+
 from django.contrib.auth import authenticate
+from django.core import mail
+from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
 
@@ -9,6 +13,9 @@ from marketplace.models import DistanceCache, Location, Material, MaterialImage,
 
 
 class UserAuthTests(TestCase):
+    def setUp(self):
+        cache.clear()
+
     def test_register_form_creates_hashed_user_without_role_selection(self):
         form = RegisterForm(
             data={
@@ -23,6 +30,7 @@ class UserAuthTests(TestCase):
         self.assertTrue(form.is_valid(), form.errors)
         user = form.save()
         self.assertEqual(user.email, "aarav@example.com")
+        self.assertEqual(user.role, User.ROLE_BUYER)
         self.assertNotEqual(user.password, "StrongPass#2026")
         self.assertIsNotNone(authenticate(username="aarav@example.com", password="StrongPass#2026"))
 
@@ -73,6 +81,123 @@ class UserAuthTests(TestCase):
         good_form = LoginForm(data={"email": "buyer@example.com", "password": "ValidPassword#1"})
         self.assertTrue(good_form.is_valid(), good_form.errors)
         self.assertEqual(good_form.get_user().role, User.ROLE_BUYER)
+
+        mixed_case_form = LoginForm(data={"email": "  BUYER@Example.COM ", "password": "ValidPassword#1"})
+        self.assertTrue(mixed_case_form.is_valid(), mixed_case_form.errors)
+        self.assertEqual(mixed_case_form.get_user().email, "buyer@example.com")
+
+        phone_form = LoginForm(data={"email": "+91 98765 43211", "password": "ValidPassword#1"})
+        self.assertTrue(phone_form.is_valid(), phone_form.errors)
+        self.assertEqual(phone_form.get_user().email, "buyer@example.com")
+
+        local_phone_form = LoginForm(data={"email": "9876543211", "password": "ValidPassword#1"})
+        self.assertTrue(local_phone_form.is_valid(), local_phone_form.errors)
+        self.assertEqual(local_phone_form.get_user().email, "buyer@example.com")
+
+        bad_phone_login = LoginForm(data={"email": "9876543211", "password": "wrong"})
+        self.assertFalse(bad_phone_login.is_valid())
+
+        login_resp = self.client.get(reverse("login"))
+        self.assertIn("no-store", login_resp.headers.get("Cache-Control", ""))
+
+    @override_settings(ALLOWED_HOSTS=["localhost", "testserver"])
+    def test_login_rate_limits_repeated_failures(self):
+        User.objects.create_user(
+            email="locked@example.com",
+            name="Test User",
+            phone="9876543212",
+            password="ValidPassword#1",
+            role=User.ROLE_BUYER,
+        )
+        for _ in range(5):
+            resp = self.client.post(
+                reverse("login"),
+                data={"email": "locked@example.com", "password": "wrong-password"},
+            )
+            self.assertEqual(resp.status_code, 200)
+
+        blocked = self.client.post(
+            reverse("login"),
+            data={"email": "locked@example.com", "password": "ValidPassword#1"},
+        )
+        self.assertEqual(blocked.status_code, 429)
+
+    def test_register_form_rejects_unsafe_phone_characters(self):
+        form = RegisterForm(
+            data={
+                "name": "Bad Phone User",
+                "phone": "9876543210<script>",
+                "email": "badphone@example.com",
+                "password1": "StrongPass#2026",
+                "password2": "StrongPass#2026",
+            }
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("phone", form.errors)
+
+    @override_settings(
+        ALLOWED_HOSTS=["localhost", "testserver"],
+        EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend",
+    )
+    def test_forgot_password_reset_flow_and_rate_limit(self):
+        user = User.objects.create_user(
+            email="resetme@example.com",
+            name="Reset User",
+            phone="9876543214",
+            password="OldPassword#2026",
+            role=User.ROLE_BUYER,
+        )
+
+        login_get = self.client.get(reverse("login"))
+        self.assertContains(login_get, reverse("password_reset"))
+
+        # Unknown email gives the exact same redirect (no account enumeration)
+        anon_resp = self.client.post(
+            reverse("password_reset"),
+            data={"email": "nobody@example.com"},
+        )
+        self.assertRedirects(anon_resp, reverse("password_reset_done"))
+        self.assertEqual(len(mail.outbox), 0)
+
+        # Known email sends reset link
+        reset_resp = self.client.post(
+            reverse("password_reset"),
+            data={"email": "resetme@example.com"},
+        )
+        self.assertRedirects(reset_resp, reverse("password_reset_done"))
+        self.assertEqual(len(mail.outbox), 1)
+        body = mail.outbox[0].body
+        match = re.search(r"(/reset/[^/\s]+/[^/\s]+/)", body)
+        self.assertIsNotNone(match, body)
+        confirm_url = match.group(1)
+
+        # Confirm page redirects token URL to set-password session URL
+        confirm_get = self.client.get(confirm_url, follow=True)
+        self.assertEqual(confirm_get.status_code, 200)
+        set_pw_url = confirm_get.request["PATH_INFO"]
+
+        post_new = self.client.post(
+            set_pw_url,
+            data={
+                "new_password1": "BrandNewPass#2026",
+                "new_password2": "BrandNewPass#2026",
+            },
+        )
+        self.assertRedirects(post_new, reverse("password_reset_complete"))
+
+        user.refresh_from_db()
+        self.assertIsNone(authenticate(username="resetme@example.com", password="OldPassword#2026"))
+        self.assertIsNotNone(authenticate(username="resetme@example.com", password="BrandNewPass#2026"))
+
+        # Token cannot be reused after password update
+        reuse_resp = self.client.get(confirm_url, follow=True)
+        self.assertContains(reuse_resp, "invalid or expired")
+
+        # Rate limit blocks after 5 total requests within window
+        for _ in range(3):
+            self.client.post(reverse("password_reset"), data={"email": "nobody@example.com"})
+        throttled = self.client.post(reverse("password_reset"), data={"email": "nobody@example.com"})
+        self.assertEqual(throttled.status_code, 429)
 
 
 class MarketplaceModelsTests(TestCase):

@@ -18,10 +18,7 @@ DEMO_LISTINGS = [
         "lat": Decimal("12.978400"),
         "lng": Decimal("77.640800"),
         "address": "Indiranagar 100ft Rd, Bengaluru",
-        "images": [
-            "/static/images/materials/porcelain-tiles-1.jpg",
-            "/static/images/materials/porcelain-tiles-2.jpg",
-        ],
+        "images": [],
     },
     {
         "seller_email": "arjun@buildback.demo",
@@ -35,9 +32,7 @@ DEMO_LISTINGS = [
         "lat": Decimal("12.935200"),
         "lng": Decimal("77.624500"),
         "address": "Koramangala 4th Block, Bengaluru",
-        "images": [
-            "/static/images/materials/opc-cement-bags.jpg",
-        ],
+        "images": [],
     },
     {
         "seller_email": "meera@buildback.demo",
@@ -51,9 +46,7 @@ DEMO_LISTINGS = [
         "lat": Decimal("12.998200"),
         "lng": Decimal("77.552900"),
         "address": "Rajajinagar Industrial Estate, Bengaluru",
-        "images": [
-            "/static/images/materials/red-clay-bricks.jpg",
-        ],
+        "images": [],
     },
     {
         "seller_email": "meera@buildback.demo",
@@ -67,9 +60,7 @@ DEMO_LISTINGS = [
         "lat": Decimal("12.914100"),
         "lng": Decimal("77.638700"),
         "address": "HSR Layout Sector 2, Bengaluru",
-        "images": [
-            "/static/images/materials/tmt-steel-rebar.jpg",
-        ],
+        "images": [],
     },
     {
         "seller_email": "arjun@buildback.demo",
@@ -83,9 +74,7 @@ DEMO_LISTINGS = [
         "lat": Decimal("13.028500"),
         "lng": Decimal("77.589600"),
         "address": "Hebbal Ring Road, Bengaluru",
-        "images": [
-            "/static/images/materials/cpvc-plumbing-pipes.jpg",
-        ],
+        "images": [],
     },
     {
         "seller_email": "meera@buildback.demo",
@@ -99,9 +88,7 @@ DEMO_LISTINGS = [
         "lat": Decimal("12.959200"),
         "lng": Decimal("77.697400"),
         "address": "Marathahalli Outer Ring Rd, Bengaluru",
-        "images": [
-            "/static/images/materials/marine-plywood-sheets.jpg",
-        ],
+        "images": [],
     },
 ]
 
@@ -178,10 +165,8 @@ class Command(BaseCommand):
                         "address": entry["address"],
                     },
                 )
-            elif not mat.images.exists() or mat.images.filter(image_url__contains="images.unsplash.com").exists():
+            elif mat.images.filter(image_url__contains="images.unsplash.com").exists() or mat.images.filter(image_url__startswith="/static/images/materials/").exists():
                 mat.images.all().delete()
-                for idx, url in enumerate(entry["images"]):
-                    MaterialImage.objects.create(material=mat, image_url=url, position=idx)
 
         self.stdout.write(
             self.style.SUCCESS(

@@ -3,6 +3,7 @@ import json
 from decimal import Decimal
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
@@ -11,7 +12,7 @@ from PIL import Image
 
 from marketplace.forms import MaterialForm
 from marketplace.models import Location, Material, MaterialImage, User
-from marketplace.services.cloudinary_service import validate_uploaded_images
+from marketplace.services.cloudinary_service import upload_material_image, validate_uploaded_images
 from marketplace.services.distance import RoadDistance
 from marketplace.services.search import search_materials
 
@@ -25,6 +26,7 @@ def make_test_image(name="tile.png", size=(16, 16), fmt="PNG", content_type="ima
 
 class SearchAndViewsTests(TestCase):
     def setUp(self):
+        cache.clear()
         self.seller = User.objects.create_user(
             email="seller@buildback.test",
             name="Vikram Studio",
@@ -97,6 +99,7 @@ class SearchAndViewsTests(TestCase):
         self.assertLessEqual(page_obj.object_list[0].straight_km, 20.0)
 
     def test_calculator_endpoint_returns_estimate_json(self):
+        self.client.force_login(self.other_user)
         with patch(
             "marketplace.views.get_road_distance",
             return_value=RoadDistance(km=4.5, minutes=14, source="distance_matrix"),
@@ -122,6 +125,7 @@ class SearchAndViewsTests(TestCase):
         self.assertEqual(body["estimate"]["verdict"], "Worth buying")
 
     def test_calculator_endpoint_rejects_invalid_quantity(self):
+        self.client.force_login(self.other_user)
         with patch(
             "marketplace.views.get_road_distance",
             return_value=RoadDistance(km=4.5, minutes=14, source="haversine_fallback"),
@@ -131,6 +135,18 @@ class SearchAndViewsTests(TestCase):
                 data=json.dumps({"material_id": self.near_mat.id, "quantity_needed": 999}),
                 content_type="application/json",
             )
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(resp.json()["ok"])
+
+    def test_calculator_rejects_sold_material(self):
+        self.near_mat.status = Material.STATUS_SOLD
+        self.near_mat.save(update_fields=["status"])
+        self.client.force_login(self.other_user)
+        resp = self.client.post(
+            reverse("calculator_estimate"),
+            data=json.dumps({"material_id": self.near_mat.id, "quantity_needed": 5}),
+            content_type="application/json",
+        )
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(resp.json()["ok"])
 
@@ -148,6 +164,23 @@ class SearchAndViewsTests(TestCase):
         with self.assertRaises(ValidationError):
             validate_uploaded_images([bad_file])
 
+        bad_form = MaterialForm(
+            data={
+                "name": "Steel Rebar 12mm",
+                "category": Material.CATEGORY_STEEL,
+                "quantity": "150",
+                "unit": "kg",
+                "original_price": "10000",
+                "selling_price": "7000",
+                "condition": Material.CONDITION_UNUSED,
+                "lat": "12.975600",
+                "lng": "77.606600",
+                "address": "MG Road",
+            }
+        )
+        self.assertFalse(bad_form.is_valid())
+        self.assertIn("confirm_actual_photos", bad_form.errors)
+
         form = MaterialForm(
             data={
                 "name": "Steel Rebar 12mm",
@@ -160,6 +193,7 @@ class SearchAndViewsTests(TestCase):
                 "lat": "12.975600",
                 "lng": "77.606600",
                 "address": "MG Road",
+                "confirm_actual_photos": True,
             }
         )
         self.assertTrue(form.is_valid(), form.errors)
@@ -183,20 +217,56 @@ class SearchAndViewsTests(TestCase):
         )
 
     @override_settings(ALLOWED_HOSTS=["localhost", "testserver"], GOOGLE_MAPS_SERVER_API_KEY="")
-    def test_all_pages_render_and_sell_flow_works(self):
-        for name, kwargs in [
+    def test_login_required_for_home_browse_detail_sell_and_calculator(self):
+        for route_name, kwargs in [
             ("home", {}),
             ("browse", {}),
-            ("login", {}),
-            ("register", {}),
             ("detail", {"pk": self.near_mat.id}),
+            ("sell", {}),
+            ("my_listings", {}),
         ]:
-            resp = self.client.get(reverse(name, kwargs=kwargs))
+            resp = self.client.get(reverse(route_name, kwargs=kwargs))
+            self.assertEqual(resp.status_code, 302, f"Expected redirect for anon {route_name}")
+            self.assertIn(reverse("login"), resp.url)
+
+        browse_ajax = self.client.get(
+            reverse("browse"),
+            {"format": "json"},
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(browse_ajax.status_code, 401)
+        self.assertFalse(browse_ajax.json()["ok"])
+
+        calc_resp = self.client.post(
+            reverse("calculator_estimate"),
+            data=json.dumps({"material_id": self.near_mat.id, "quantity_needed": 1}),
+            content_type="application/json",
+        )
+        self.assertEqual(calc_resp.status_code, 401)
+        self.assertFalse(calc_resp.json()["ok"])
+
+    @override_settings(ALLOWED_HOSTS=["localhost", "testserver"], GOOGLE_MAPS_SERVER_API_KEY="")
+    def test_all_pages_render_and_sell_flow_works(self):
+        for name in ("login", "register"):
+            resp = self.client.get(reverse(name))
             self.assertEqual(resp.status_code, 200, f"Failed GET {name}")
+            self.assertIn("Content-Security-Policy", resp.headers)
+            self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
+            self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+            self.assertNotContains(resp, "unsplash.com")
+            self.assertNotContains(resp, "/static/images/materials/")
 
         self.client.force_login(self.seller)
+        home_resp = self.client.get(reverse("home"))
+        self.assertEqual(home_resp.status_code, 200)
+        self.assertNotContains(home_resp, "unsplash.com")
+        self.assertNotContains(home_resp, "/static/images/materials/")
+        self.assertEqual(self.client.get(reverse("browse")).status_code, 200)
+        self.assertEqual(self.client.get(reverse("detail", args=[self.near_mat.id])).status_code, 200)
         self.assertEqual(self.client.get(reverse("sell")).status_code, 200)
-        self.assertEqual(self.client.get(reverse("my_listings")).status_code, 200)
+        dash_resp = self.client.get(reverse("my_listings"))
+        self.assertEqual(dash_resp.status_code, 200)
+        self.assertEqual(dash_resp.context["dashboard"]["active_count"], 2)
         self.assertEqual(self.client.get(reverse("edit_material", args=[self.near_mat.id])).status_code, 200)
 
         with patch(
@@ -216,6 +286,7 @@ class SearchAndViewsTests(TestCase):
                     "lat": "12.975600",
                     "lng": "77.606600",
                     "address": "MG Road, Bengaluru",
+                    "confirm_actual_photos": "on",
                     "images": [make_test_image()],
                 },
             )
@@ -225,10 +296,10 @@ class SearchAndViewsTests(TestCase):
         self.assertIsNotNone(created.get_location())
 
     @override_settings(ALLOWED_HOSTS=["localhost", "testserver"], GOOGLE_MAPS_SERVER_API_KEY="")
-    def test_browse_uses_category_matched_fallback_image_when_no_photo_attached(self):
+    def test_browse_uses_category_placeholder_when_no_photo_attached(self):
         self.assertEqual(
             self.near_mat.display_image_url,
-            "https://res.cloudinary.com/demo/image/upload/tiles.jpg",
+            "https://res.cloudinary.com/demo/image/upload/c_fill,ar_4:3,f_auto,q_auto/tiles.jpg",
         )
         pipes_mat = Material.objects.create(
             seller=self.seller,
@@ -247,8 +318,25 @@ class SearchAndViewsTests(TestCase):
             lng=Decimal("77.610000"),
             address="MG Road, Bengaluru",
         )
-        self.assertTrue(pipes_mat.display_image_url.endswith("/images/materials/cpvc-plumbing-pipes.jpg"))
+        self.assertEqual(pipes_mat.display_image_url, "")
 
+        self.client.force_login(self.other_user)
         resp = self.client.get(reverse("browse"))
         self.assertEqual(resp.status_code, 200)
-        self.assertContains(resp, "/images/materials/cpvc-plumbing-pipes.jpg")
+        self.assertContains(resp, "category-placeholder--pipes")
+        self.assertContains(resp, "No photo yet")
+        self.assertNotContains(resp, "/static/images/materials/")
+
+    @override_settings(DEBUG=True, CLOUDINARY_CLOUD_NAME="", CLOUDINARY_API_KEY="", CLOUDINARY_API_SECRET="")
+    def test_local_upload_derives_safe_extension_from_verified_image_format(self):
+        import tempfile
+        from pathlib import Path
+
+        disguised_png = make_test_image(name="evil.html", fmt="PNG", content_type="image/png")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=tmpdir):
+                url = upload_material_image(disguised_png)
+                self.assertTrue(url.endswith(".png"))
+                saved_files = list((Path(tmpdir) / "materials").iterdir())
+                self.assertEqual(len(saved_files), 1)
+                self.assertEqual(saved_files[0].suffix, ".png")

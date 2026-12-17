@@ -1,7 +1,6 @@
 (function () {
   "use strict";
 
-  // Gallery thumbnail switcher
   const mainImg = document.getElementById("detail-main-image");
   const thumbBtns = document.querySelectorAll(".gallery-thumb-btn");
   thumbBtns.forEach((btn) => {
@@ -14,7 +13,6 @@
     });
   });
 
-  // Detail map & optional buyer GPS update
   const mapEl = document.getElementById("detail-map");
   if (mapEl && window.BuildBackMaps) {
     window.BuildBackMaps.initDetailMap(
@@ -47,7 +45,17 @@
   const retryBtn = document.getElementById("calc-retry-btn");
   const resultState = document.getElementById("calc-result-state");
 
-  const defaults = window.BUILDBACK_VEHICLE_DEFAULTS || {};
+  const defaultsEl = document.getElementById("vehicle-defaults-data");
+  let defaults = {};
+  if (defaultsEl) {
+    try {
+      defaults = JSON.parse(defaultsEl.textContent);
+    } catch (_err) {
+      defaults = {};
+    }
+  }
+  const calcEndpoint = form.dataset.calcEndpoint || "/calculator/estimate/";
+  const currency = window.BuildBack ? window.BuildBack.getCurrency() : "₹";
 
   function setPanelState(state) {
     emptyState.hidden = state !== "empty";
@@ -94,8 +102,8 @@
     return true;
   }
 
-  function formatINR(num) {
-    return "₹" + Number(num).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  function formatMoney(num) {
+    return currency + Number(num).toLocaleString("en-IN", { maximumFractionDigits: 2 });
   }
 
   async function runEstimate() {
@@ -116,7 +124,7 @@
     };
 
     try {
-      const resp = await fetch(window.BUILDBACK_CALC_ENDPOINT, {
+      const resp = await fetch(calcEndpoint, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -124,6 +132,12 @@
         },
         body: JSON.stringify(payload),
       });
+      if (resp.status === 401) {
+        const errData = await resp.json().catch(() => ({}));
+        const loginBase = errData.login_url || "/login/";
+        window.location.href = `${loginBase}?next=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+        return;
+      }
       const data = await resp.json();
       if (!resp.ok || !data.ok) {
         throw new Error(data.error || "Estimate failed.");
@@ -131,17 +145,17 @@
 
       const est = data.estimate;
       document.getElementById("res-distance").textContent = `${est.road_distance_km} km (~${data.duration_minutes} min)`;
-      document.getElementById("res-material").textContent = formatINR(est.material_cost);
-      document.getElementById("res-transport").textContent = formatINR(est.transport_cost);
-      document.getElementById("res-total").textContent = formatINR(est.total_cost);
-      document.getElementById("res-new-total").textContent = formatINR(est.new_total_cost);
+      document.getElementById("res-material").textContent = formatMoney(est.material_cost);
+      document.getElementById("res-transport").textContent = formatMoney(est.transport_cost);
+      document.getElementById("res-total").textContent = formatMoney(est.total_cost);
+      document.getElementById("res-new-total").textContent = formatMoney(est.new_total_cost);
 
       const sign = est.savings_amount >= 0 ? "" : "-";
-      document.getElementById("res-savings").textContent = `${sign}${formatINR(Math.abs(est.savings_amount))} (${est.savings_percent}%)`;
+      document.getElementById("res-savings").textContent = `${sign}${formatMoney(Math.abs(est.savings_amount))} (${est.savings_percent}%)`;
 
       const verdictEl = document.getElementById("res-verdict");
       verdictEl.textContent = est.verdict;
-      verdictEl.className = "verdict-badge " + (est.is_worth_buying ? "verdict-badge--worth" : "verdict-badge--not");
+      verdictEl.className = "verdict-pill " + (est.is_worth_buying ? "verdict-pill--worth" : "verdict-pill--not");
 
       const distDisplay = document.getElementById("detail-distance-display");
       if (distDisplay) {

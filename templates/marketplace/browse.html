@@ -1,27 +1,18 @@
 {% extends "base.html" %}
 {% load static %}
-{% block title %}Browse Materials Within 20 km — BuildBack{% endblock %}
+{% block title %}Browse Within 20 km — BuildBack{% endblock %}
+{% block page_title %}Browse nearby surplus{% endblock %}
 
 {% block content %}
-<section class="filter-bar" aria-label="Search and filter listings">
-  <div class="container">
-    <form id="browse-filter-form" class="filter-form" method="get" action="{% url 'browse' %}">
-      <div class="field-group">
+<section class="card filter-card" aria-label="Search and filter listings">
+  <form id="browse-filter-form" method="get" action="{% url 'browse' %}">
+    <div class="filter-grid">
+      <div>
         <label for="filter-q" class="skip-link">Keyword</label>
         <input type="text" id="filter-q" name="q" value="{{ keyword }}" placeholder="Search tiles, cement, bricks, rebar...">
       </div>
 
-      <div class="field-group">
-        <label for="filter-category" class="skip-link">Category</label>
-        <select id="filter-category" name="category">
-          <option value="">All Categories</option>
-          {% for slug, label in categories %}
-            <option value="{{ slug }}" {% if selected_category == slug %}selected{% endif %}>{{ label }}</option>
-          {% endfor %}
-        </select>
-      </div>
-
-      <div class="field-group">
+      <div>
         <label for="filter-sort" class="skip-link">Sort by</label>
         <select id="filter-sort" name="sort">
           <option value="distance" {% if selected_sort == 'distance' %}selected{% endif %}>Nearest First (Road)</option>
@@ -31,98 +22,207 @@
         </select>
       </div>
 
-      <button type="submit" class="btn btn-gold btn-sm">Apply</button>
-
-      <input type="hidden" id="browse-lat" name="lat" value="{{ buyer_location.lat }}">
-      <input type="hidden" id="browse-lng" name="lng" value="{{ buyer_location.lng }}">
-      <input type="hidden" id="browse-address" name="address" value="{{ buyer_location.address }}">
-    </form>
-
-    <div class="location-bar">
-      <div>
-        Showing materials within <strong>20 km</strong> of
-        <strong id="active-location-label" class="text-gold">{{ buyer_location.address }}</strong>
-        {% if buyer_location.is_default %}
-          <span class="field-hint">(default area — refine with GPS or address)</span>
-        {% endif %}
-      </div>
-      <div class="location-controls">
-        <button type="button" id="use-gps-btn" class="btn btn-outline btn-sm">Use my location</button>
-        <input
-          type="text"
-          id="browse-address-input"
-          class="location-input"
-          placeholder="Change city or street..."
-          value="{{ buyer_location.address }}"
-          aria-label="Manual location search"
-        >
-        <button type="button" id="toggle-manual-coords" class="btn btn-outline btn-sm" title="Enter coordinates manually">Coords</button>
-      </div>
+      <button type="submit" class="btn btn-primary">Apply</button>
     </div>
 
-    <div id="manual-coords-box" class="location-bar" hidden>
-      <div class="location-controls">
-        <label class="field-hint">Lat <input type="number" step="0.0001" id="manual-lat-input" class="location-input" style="min-width:110px" value="{{ buyer_location.lat }}"></label>
-        <label class="field-hint">Lng <input type="number" step="0.0001" id="manual-lng-input" class="location-input" style="min-width:110px" value="{{ buyer_location.lng }}"></label>
-        <button type="button" id="apply-manual-coords" class="btn btn-gold btn-sm">Set Coordinates</button>
-      </div>
+    <input type="hidden" id="filter-category" name="category" value="{{ selected_category }}">
+    <input type="hidden" id="browse-lat" name="lat" value="{{ buyer_location.lat }}">
+    <input type="hidden" id="browse-lng" name="lng" value="{{ buyer_location.lng }}">
+    <input type="hidden" id="browse-address" name="address" value="{{ buyer_location.address }}">
+  </form>
+
+  <div class="cat-chips-row" role="group" aria-label="Filter by category">
+    <button type="button" class="cat-chip {% if not selected_category %}is-active{% endif %}" data-category="">All</button>
+    {% for slug, label in categories %}
+      <button type="button" class="cat-chip {% if selected_category == slug %}is-active{% endif %}" data-category="{{ slug }}">{{ label }}</button>
+    {% endfor %}
+  </div>
+
+  <div class="location-bar">
+    <div class="label-muted">
+      Showing within <strong style="color: var(--text);">{{ SEARCH_RADIUS_KM|floatformat:0 }} km</strong> of
+      <strong id="active-location-label" style="color: var(--text);">{{ buyer_location.address }}</strong>
+      {% if buyer_location.is_default %}
+        <span>(default area)</span>
+      {% endif %}
+    </div>
+
+    <div class="location-controls">
+      <button type="button" id="use-gps-btn" class="btn btn-secondary btn-sm">Use my location</button>
+      <input
+        type="text"
+        id="browse-address-input"
+        style="width: auto; min-width: 200px; padding: 0.42rem 0.8rem;"
+        placeholder="Search area or street..."
+        value="{{ buyer_location.address }}"
+        aria-label="Manual location search"
+      >
+      <button type="button" id="toggle-manual-coords" class="btn btn-secondary btn-sm">Coords</button>
+    </div>
+  </div>
+
+  <div id="manual-coords-box" class="location-bar" hidden>
+    <div class="location-controls">
+      <label style="margin: 0;">Lat <input type="number" step="0.0001" id="manual-lat-input" style="width: 115px; display: inline-block;" value="{{ buyer_location.lat }}"></label>
+      <label style="margin: 0;">Lng <input type="number" step="0.0001" id="manual-lng-input" style="width: 115px; display: inline-block;" value="{{ buyer_location.lng }}"></label>
+      <button type="button" id="apply-manual-coords" class="btn btn-primary btn-sm">Set Coordinates</button>
     </div>
   </div>
 </section>
 
-<section class="page-shell container">
-  <div class="section-head-row" style="margin-bottom: 1rem;">
-    <div>
-      <p class="eyebrow">20 KM LOCAL MARKETPLACE</p>
-      <h1 class="section-heading">Available Surplus Nearby</h1>
+{% if rate_limited %}
+  <div class="alert-inline" role="alert" style="margin-bottom: 1rem;">
+    Too many search requests. Please wait a moment before searching again.
+  </div>
+{% endif %}
+
+<div class="browse-toolbar">
+  <p class="label-muted" id="results-count-label" style="margin: 0;">
+    <strong style="color: var(--text);">{{ total_count }}</strong> listing{{ total_count|pluralize }} within {{ SEARCH_RADIUS_KM|floatformat:0 }} km
+  </p>
+
+  <div class="view-toggle" role="group" aria-label="Results view mode">
+    <button type="button" class="view-toggle-btn is-active" id="view-grid-btn">Grid</button>
+    <button type="button" class="view-toggle-btn" id="view-map-btn">Map</button>
+  </div>
+</div>
+
+<div id="browse-error" class="state-box" hidden style="margin-bottom: 1rem;">
+  <p style="margin-top: 0;">Could not load nearby listings right now.</p>
+  <button type="button" id="browse-retry-btn" class="btn btn-primary btn-sm">Retry Search</button>
+</div>
+
+<div id="browse-skeletons" class="listings-grid" hidden aria-hidden="true" style="margin-bottom: 1rem;">
+  <div class="skeleton-card"></div>
+  <div class="skeleton-card"></div>
+  <div class="skeleton-card"></div>
+</div>
+
+<div id="browse-map-panel" class="card" hidden style="margin-bottom: 1.25rem; padding: 0.9rem;">
+  <div class="map-shell">
+    <div
+      id="browse-map"
+      class="map-canvas map-canvas--tall"
+      data-lat="{{ buyer_location.lat }}"
+      data-lng="{{ buyer_location.lng }}"
+      aria-label="Browse results map"
+    >
+      Loading nearby map pins...
     </div>
-    <p class="field-hint" id="results-count-label">{{ total_count }} listing{{ total_count|pluralize }} found</p>
   </div>
+</div>
 
-  <div id="browse-error" class="state-box" hidden>
-    <p style="margin-top: 0;">Could not load nearby listings right now.</p>
-    <button type="button" id="browse-retry-btn" class="btn btn-gold btn-sm">Retry Search</button>
-  </div>
-
-  <div id="browse-skeletons" class="listings-grid" hidden aria-hidden="true">
-    <div class="skeleton-card"></div>
-    <div class="skeleton-card"></div>
-    <div class="skeleton-card"></div>
-  </div>
-
-  <div id="browse-results-wrap">
-    {% if page_obj.object_list %}
-      <div class="listings-grid" id="listings-grid">
-        {% for item in page_obj.object_list %}
-          {% include "partials/listing_card.html" with item=item show_distance=True %}
-        {% endfor %}
+<div id="browse-results-wrap">
+  {% if page_obj.object_list %}
+    <div class="listings-grid" id="listings-grid">
+      {% for item in page_obj.object_list %}
+        {% include "partials/listing_card.html" with item=item show_distance=True %}
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="state-box" id="browse-empty">
+      <h2 class="card-title" style="margin-bottom: 0.4rem;">No surplus found within {{ SEARCH_RADIUS_KM|floatformat:0 }} km</h2>
+      <p class="label-muted" style="margin: 0 auto 1rem; max-width: 420px;">
+        Try broadening your keyword, clearing the category filter, or updating your pickup coordinates.
+      </p>
+      <div style="display: flex; justify-content: center; gap: 0.65rem; flex-wrap: wrap;">
+        <a href="{% url 'browse' %}" class="btn btn-secondary btn-sm">Reset Filters</a>
       </div>
-    {% else %}
-      <div class="state-box" id="browse-empty">
-        <h2 style="font-family: var(--font-display); margin-top: 0;">No surplus found within 20 km</h2>
-        <p class="section-lead" style="margin-inline: auto;">
-          Try broadening your keyword, clearing the category filter, or updating your location.
-        </p>
-        <div style="margin-top: 1.25rem; display: flex; justify-content: center; gap: 0.75rem; flex-wrap: wrap;">
-          <a href="{% url 'browse' %}" class="btn btn-outline btn-sm">Reset Filters</a>
-          <a href="{% url 'sell' %}" class="btn btn-gold btn-sm">Sell Leftover Materials</a>
+    </div>
+  {% endif %}
+</div>
+
+<section id="browse-calculator-panel" class="card" style="margin-top: 1.25rem;" aria-labelledby="browse-calc-heading" {% if not page_obj.object_list %}hidden{% endif %}>
+  <div class="card-head">
+    <div>
+      <p class="eyebrow">TRANSPORT COST &amp; SAVINGS CHECK</p>
+      <div class="card-title-row">
+        <h2 class="card-title" id="browse-calc-heading">Calculate delivery &amp; net savings</h2>
+        <span class="info-dot" title="transport = max(min fare, road km x per-km rate)">i</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="detail-layout" style="grid-template-columns: 1.15fr 1fr;">
+    <form id="browse-calculator-form" class="form-grid" data-calc-endpoint="{% url 'calculator_estimate' %}" novalidate>
+      {% csrf_token %}
+      <div>
+        <label for="browse-calc-listing">Material Listing</label>
+        <select id="browse-calc-listing">
+          {% for item in page_obj.object_list %}
+            <option value="{{ item.material.id }}">{{ item.material.name }} &mdash; {{ CURRENCY_SYMBOL }}{{ item.material.selling_price|floatformat:0 }} ({{ item.material.quantity|floatformat:"-2" }} {{ item.material.unit }})</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div class="form-row-2">
+        <div>
+          <label for="browse-calc-qty">Quantity Needed (<span id="browse-calc-unit">units</span>)</label>
+          <input type="number" id="browse-calc-qty" step="0.01" min="0.01">
+        </div>
+        <div>
+          <label for="browse-calc-vehicle">Vehicle</label>
+          <select id="browse-calc-vehicle">
+            {% for slug, info in vehicle_defaults.items %}
+              <option value="{{ slug }}" {% if slug == 'auto' %}selected{% endif %}>{{ info.label }}</option>
+            {% endfor %}
+          </select>
         </div>
       </div>
-    {% endif %}
-  </div>
 
-  <nav class="pagination" id="browse-pagination" aria-label="Browse pagination" {% if page_obj.paginator.num_pages <= 1 %}hidden{% endif %}>
-    <button type="button" class="btn btn-outline btn-sm" data-page="{{ page_obj.number|add:'-1' }}" {% if not page_obj.has_previous %}disabled{% endif %}>&larr; Previous</button>
-    <span class="field-hint" id="pagination-status">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
-    <button type="button" class="btn btn-outline btn-sm" data-page="{{ page_obj.number|add:'1' }}" {% if not page_obj.has_next %}disabled{% endif %}>Next &rarr;</button>
-  </nav>
+      <div class="form-row-2">
+        <div>
+          <label for="browse-calc-rate">Per-km Rate ({{ CURRENCY_SYMBOL }})</label>
+          <input type="number" id="browse-calc-rate" step="0.5" min="0" value="{{ vehicle_defaults.auto.per_km_rate }}">
+        </div>
+        <div>
+          <label for="browse-calc-min-fare">Min Fare ({{ CURRENCY_SYMBOL }})</label>
+          <input type="number" id="browse-calc-min-fare" step="1" min="0" value="{{ vehicle_defaults.auto.min_fare }}">
+        </div>
+      </div>
+
+      <div>
+        <label for="browse-calc-new-unit">New Retail Price / Unit (optional)</label>
+        <input type="number" id="browse-calc-new-unit" step="0.01" min="0.01" placeholder="Uses listing retail baseline if blank">
+      </div>
+
+      <button type="submit" id="browse-calc-submit" class="btn btn-primary">Calculate Savings</button>
+    </form>
+
+    <div>
+      <div id="browse-calc-empty" class="inner-block" style="text-align: center;">
+        <p class="label-muted" style="margin: 0;">Click <strong>Calculate</strong> on any card or choose a listing to compute road transport cost and verdict.</p>
+      </div>
+      <div id="browse-calc-loading" class="inner-block" style="text-align: center;" hidden>
+        <p class="label-muted" style="margin: 0;">Calculating road distance &amp; savings...</p>
+      </div>
+      <div id="browse-calc-error" class="alert-inline" hidden></div>
+      <div id="browse-calc-result" class="calc-metrics" style="margin-top: 0;" hidden>
+        <div class="calc-row"><span class="label-muted">Verdict</span><span id="browse-res-verdict" class="verdict-pill verdict-pill--worth">Worth buying</span></div>
+        <div class="calc-kpi-grid">
+          <div class="spec-box"><span class="spec-label">Total Landed Cost</span><span class="big-metric" id="browse-res-total" style="font-size: 1.6rem;">-</span></div>
+          <div class="spec-box"><span class="spec-label">Net Savings vs New</span><span class="big-metric" id="browse-res-savings" style="font-size: 1.6rem;">-</span></div>
+        </div>
+        <div class="calc-row"><span class="label-muted">Road Distance</span><strong id="browse-res-distance">-</strong></div>
+        <div class="calc-row"><span class="label-muted">Material Cost</span><span id="browse-res-material">-</span></div>
+        <div class="calc-row"><span class="label-muted">Transport Cost</span><span id="browse-res-transport">-</span></div>
+        <div class="calc-row"><span class="label-muted">Buying New Cost</span><span id="browse-res-new-total">-</span></div>
+      </div>
+    </div>
+  </div>
 </section>
+
+<nav class="pagination" id="browse-pagination" aria-label="Browse pagination" {% if page_obj.paginator.num_pages <= 1 %}hidden{% endif %}>
+  <button type="button" class="btn btn-secondary btn-sm" data-page="{{ page_obj.number|add:'-1' }}" {% if not page_obj.has_previous %}disabled{% endif %}>&larr; Previous</button>
+  <span class="label-muted" id="pagination-status">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+  <button type="button" class="btn btn-secondary btn-sm" data-page="{{ page_obj.number|add:'1' }}" {% if not page_obj.has_next %}disabled{% endif %}>Next &rarr;</button>
+</nav>
 {% endblock %}
 
 {% block extra_scripts %}
-<script>
-  window.BUILDBACK_MAPS_KEY = "{{ GOOGLE_MAPS_API_KEY|escapejs }}";
-</script>
+{{ map_pins|json_script:"browse-map-pins" }}
+{{ results_payload|json_script:"browse-results-data" }}
+{{ vehicle_defaults|json_script:"browse-vehicle-defaults" }}
 <script src="{% static 'js/maps.js' %}"></script>
 <script src="{% static 'js/browse.js' %}"></script>
 {% endblock %}

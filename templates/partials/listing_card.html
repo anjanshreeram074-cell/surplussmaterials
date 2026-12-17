@@ -1,53 +1,83 @@
 <article class="listing-card">
-  <a href="{% url 'detail' item.material.id %}" class="listing-thumb">
-    <img
-      src="{{ item.material.display_image_url }}"
-      alt="{{ item.material.name }}"
-      loading="lazy"
-    >
-    <span class="badge-condition">{{ item.material.condition }}</span>
+  <a href="{% url 'detail' item.material.id %}" class="listing-thumb-link">
+    <div class="media-4-3">
+      {% if item.material.display_image_url %}
+        <img src="{{ item.material.display_image_url }}" alt="{{ item.material.name }}" loading="lazy">
+      {% else %}
+        <div class="category-placeholder category-placeholder--{{ item.material.category }}">
+          {% include "partials/category_icon.html" with category=item.material.category %}
+          <span class="category-placeholder-label">No photo yet</span>
+        </div>
+      {% endif %}
+    </div>
+
+    <span class="cond-chip cond-chip--{{ item.material.condition|lower }} badge-top-left">
+      {{ item.material.condition }}
+    </span>
+
     {% if show_distance %}
-      <span class="badge-distance">{{ item.road_km|floatformat:1 }} km away</span>
+      <span class="pill badge-bottom-left">
+        <span class="pill-dot" aria-hidden="true"></span>
+        {{ item.road_km|floatformat:1 }} km away
+      </span>
     {% endif %}
   </a>
 
   <div class="listing-body">
-    <div>
-      <p class="eyebrow" style="margin-bottom: 0.3rem;">{{ item.material.get_category_display }}</p>
-      <h2 class="listing-title">
-        <a href="{% url 'detail' item.material.id %}">{{ item.material.name }}</a>
-      </h2>
-    </div>
+    <p class="eyebrow" style="margin-bottom: 0;">{{ item.material.get_category_display }}</p>
+    <h2 class="listing-title">
+      <a href="{% url 'detail' item.material.id %}">{{ item.material.name }}</a>
+    </h2>
 
     <div class="listing-price-row">
-      <span class="listing-price">&#8377;{{ item.material.selling_price|floatformat:0 }}</span>
-      <span class="listing-qty">{{ item.material.quantity|floatformat:"-2" }} {{ item.material.unit }}</span>
+      <span class="listing-price">{{ CURRENCY_SYMBOL }}{{ item.material.selling_price|floatformat:0 }}</span>
+      <span class="listing-strike">{{ CURRENCY_SYMBOL }}{{ item.material.original_price|floatformat:0 }}</span>
+      <span class="delta-pill delta-pill--green">{{ item.material.savings_percent }}% off</span>
     </div>
 
-    {% if item.location.address %}
-      <p class="field-hint" style="margin: 0;">{{ item.location.address|truncatechars:46 }}</p>
-    {% endif %}
+    <p class="label-muted" style="margin: 0;">
+      {{ item.material.quantity|floatformat:"-2" }} {{ item.material.unit }}
+      {% if item.location.address %} &bull; {{ item.location.address|truncatechars:36 }}{% endif %}
+    </p>
 
     <div class="listing-actions">
-      <div class="contact-btn-group">
+      <div class="contact-icon-group">
         <a
           href="tel:{{ item.material.seller.phone|cut:' ' }}"
-          class="btn btn-outline btn-sm"
+          class="icon-btn icon-btn--sm"
+          title="Call {{ item.material.seller.name }}"
           aria-label="Call {{ item.material.seller.name }}"
-        >Call</a>
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
+          </svg>
+        </a>
         <a
           href="https://wa.me/{{ item.material.seller.whatsapp_digits }}?text=Hi%2C%20I%20am%20interested%20in%20{{ item.material.name|urlencode }}%20listed%20on%20BuildBack."
           target="_blank"
           rel="noopener noreferrer"
-          class="btn btn-outline btn-sm"
+          class="icon-btn icon-btn--sm"
+          title="WhatsApp {{ item.material.seller.name }}"
           aria-label="WhatsApp {{ item.material.seller.name }}"
-        >WhatsApp</a>
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path>
+          </svg>
+        </a>
       </div>
 
-      <a href="{% url 'detail' item.material.id %}" class="arrow-link" aria-label="View {{ item.material.name }} details">
-        <span>Inspect</span>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
-      </a>
+      <div style="display: flex; gap: 0.4rem; align-items: center;">
+        <button
+          type="button"
+          class="btn btn-primary btn-sm js-browse-calc-btn"
+          data-mat-id="{{ item.material.id }}"
+        >
+          Calculate
+        </button>
+        <a href="{% url 'detail' item.material.id %}" class="btn btn-secondary btn-sm" aria-label="Inspect {{ item.material.name }}">
+          Inspect &rarr;
+        </a>
+      </div>
     </div>
   </div>
 </article>

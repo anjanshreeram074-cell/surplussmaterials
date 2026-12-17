@@ -63,7 +63,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     name = models.CharField(max_length=120)
     phone = models.CharField(max_length=20)
     email = models.EmailField(unique=True, max_length=254)
-    role = models.CharField(max_length=16, choices=ROLE_CHOICES, default=ROLE_BUYER)
+    role = models.CharField(max_length=16, choices=ROLE_CHOICES, default=ROLE_BUYER, db_index=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
@@ -94,6 +94,16 @@ class User(AbstractBaseUser, PermissionsMixin):
         if len(digits) == 10:
             return f"91{digits}"
         return digits
+
+
+def format_cloudinary_4_3(url: str) -> str:
+    """Apply 4:3 fill crop and auto format/quality for Cloudinary image URLs."""
+    if not url:
+        return ""
+    marker = "/image/upload/"
+    if "res.cloudinary.com/" in url and marker in url and "ar_4:3" not in url:
+        return url.replace(marker, f"{marker}c_fill,ar_4:3,f_auto,q_auto/", 1)
+    return url
 
 
 class Material(models.Model):
@@ -167,39 +177,27 @@ class Material(models.Model):
             models.Index(fields=["category", "status"], name="idx_materials_cat_status"),
             models.Index(fields=["status", "created_at"], name="idx_materials_status_created"),
         ]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity__gt=0), name="chk_material_qty_pos"),
+            models.CheckConstraint(condition=models.Q(original_price__gt=0), name="chk_material_orig_pos"),
+            models.CheckConstraint(condition=models.Q(selling_price__gt=0), name="chk_material_sell_pos"),
+            models.CheckConstraint(
+                condition=models.Q(selling_price__lte=models.F("original_price")),
+                name="chk_material_sell_lte_orig",
+            ),
+        ]
 
     def __str__(self):
         return f"{self.name} ({self.quantity} {self.unit})"
 
-    CATEGORY_DEFAULT_IMAGES = {
-        CATEGORY_TILES: "images/materials/porcelain-tiles-1.jpg",
-        CATEGORY_CEMENT: "images/materials/opc-cement-bags.jpg",
-        CATEGORY_BRICKS: "images/materials/red-clay-bricks.jpg",
-        CATEGORY_STEEL: "images/materials/tmt-steel-rebar.jpg",
-        CATEGORY_PIPES: "images/materials/cpvc-plumbing-pipes.jpg",
-        CATEGORY_OTHER: "images/materials/marine-plywood-sheets.jpg",
-    }
-
     @property
     def primary_image_url(self):
         first_image = self.images.order_by("position", "id").first()
-        return first_image.image_url if first_image else ""
-
-    @property
-    def fallback_image_url(self):
-        """Return a category-matched local static image when no photo is attached."""
-        rel_path = self.CATEGORY_DEFAULT_IMAGES.get(
-            self.category,
-            self.CATEGORY_DEFAULT_IMAGES[self.CATEGORY_OTHER],
-        )
-        static_url = getattr(settings, "STATIC_URL", "/static/")
-        if not static_url.endswith("/"):
-            static_url = f"{static_url}/"
-        return f"{static_url}{rel_path}"
+        return format_cloudinary_4_3(first_image.image_url) if first_image else ""
 
     @property
     def display_image_url(self):
-        return self.primary_image_url or self.fallback_image_url
+        return self.primary_image_url
 
     @property
     def unit_selling_price(self):
@@ -243,6 +241,10 @@ class MaterialImage(models.Model):
     def __str__(self):
         return f"Image {self.position} for {self.material_id}"
 
+    @property
+    def display_url(self):
+        return format_cloudinary_4_3(self.image_url)
+
 
 class Location(models.Model):
     OWNER_USER = "user"
@@ -268,7 +270,15 @@ class Location(models.Model):
             models.UniqueConstraint(
                 fields=["owner_type", "owner_id"],
                 name="uniq_location_owner",
-            )
+            ),
+            models.CheckConstraint(
+                condition=models.Q(lat__gte=Decimal("-90"), lat__lte=Decimal("90")),
+                name="chk_location_lat_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(lng__gte=Decimal("-180"), lng__lte=Decimal("180")),
+                name="chk_location_lng_range",
+            ),
         ]
 
     def __str__(self):
@@ -301,7 +311,8 @@ class DistanceCache(models.Model):
             models.UniqueConstraint(
                 fields=["origin_lat", "origin_lng", "dest_lat", "dest_lng"],
                 name="uniq_distance_coords",
-            )
+            ),
+            models.CheckConstraint(condition=models.Q(km__gte=0), name="chk_distance_km_nonneg"),
         ]
 
     def __str__(self):

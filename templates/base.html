@@ -4,200 +4,238 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>{% block title %}BuildBack — Surplus Construction Materials Nearby{% endblock %}</title>
-  <meta name="description" content="{% block meta_description %}Buy and sell leftover construction materials within 20 km and calculate real transport savings before you buy.{% endblock %}">
+  <title>{% block title %}BuildBack — Surplus Construction Materials{% endblock %}</title>
+  <meta name="description" content="{% block meta_description %}Buy and sell leftover construction materials within 20 km and calculate real transport savings before buying.{% endblock %}">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,500;0,600;0,700;1,500&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{% static 'css/styles.css' %}">
   {% block extra_head %}{% endblock %}
 </head>
-<body class="{% block body_class %}page-dark{% endblock %}">
+<body data-maps-key="{{ GOOGLE_MAPS_API_KEY }}" data-currency="{{ CURRENCY_SYMBOL }}">
   <a class="skip-link" href="#main-content">Skip to main content</a>
 
   {% with current_url=request.resolver_match.url_name %}
-  <header class="site-header {% if current_url == 'home' %}site-header--hero{% else %}is-scrolled{% endif %}" id="site-header">
-    <div class="container header-inner">
-      <a href="{% url 'home' %}" class="brand" aria-label="BuildBack Home">
-        <span class="brand-mark" aria-hidden="true">B</span>
-        <span class="brand-copy">
-          <span class="brand-name">BUILDBACK</span>
-          <span class="brand-tagline">Surplus Materials, Second Life</span>
-        </span>
-      </a>
+  <div class="nova-outer">
+    <div class="nova-shell {% if not user.is_authenticated %}nova-shell--auth{% endif %}">
+      {% if user.is_authenticated %}
+        <aside class="nova-sidebar" aria-label="Sidebar navigation">
+          <div>
+            <a href="{% url 'home' %}" class="sidebar-brand">
+              <span class="brand-mark" aria-hidden="true">B</span>
+              <span>
+                <span class="brand-name">BuildBack</span>
+                <span class="brand-sub">Surplus Hub</span>
+              </span>
+            </a>
 
-      <nav class="main-nav" aria-label="Primary navigation">
-        <ul class="nav-list">
-          <li><a href="{% url 'home' %}" class="nav-link {% if current_url == 'home' %}is-active{% endif %}" data-nav-home>Home</a></li>
-          <li><a href="{% url 'browse' %}" class="nav-link {% if current_url == 'browse' or current_url == 'detail' %}is-active{% endif %}">Browse</a></li>
-          <li><a href="{% url 'sell' %}" class="nav-link {% if current_url == 'sell' or current_url == 'edit_material' %}is-active{% endif %}">Sell</a></li>
-          <li><a href="{% url 'home' %}#how-it-works" class="nav-link" data-section-link="how-it-works">How It Works</a></li>
-          <li><a href="#contact" class="nav-link" data-section-link="contact">Contact</a></li>
+            <nav class="sidebar-nav">
+              <a href="{% url 'home' %}" class="sidebar-link {% if current_url == 'home' %}is-active{% endif %}">
+                <span class="sidebar-link-left">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                  <span>Dashboard</span>
+                </span>
+              </a>
+
+              <a href="{% url 'browse' %}" class="sidebar-link {% if current_url == 'browse' or current_url == 'detail' %}is-active{% endif %}">
+                <span class="sidebar-link-left">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/></svg>
+                  <span>Browse Materials</span>
+                </span>
+                <span class="sidebar-badge">{{ NAV_BROWSE_COUNT }}</span>
+              </a>
+
+              <a href="{% url 'sell' %}" class="sidebar-link {% if current_url == 'sell' or current_url == 'edit_material' %}is-active{% endif %}">
+                <span class="sidebar-link-left">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  <span>Sell Materials</span>
+                </span>
+              </a>
+
+              <a href="{% url 'my_listings' %}" class="sidebar-link {% if current_url == 'my_listings' %}is-active{% endif %}">
+                <span class="sidebar-link-left">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>
+                  <span>My Listings</span>
+                </span>
+                <span class="sidebar-badge">{{ NAV_MY_LISTINGS_COUNT }}</span>
+              </a>
+
+              <a href="{% url 'home' %}#how-it-works" class="sidebar-link">
+                <span class="sidebar-link-left">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                  <span>How it Works</span>
+                </span>
+              </a>
+            </nav>
+          </div>
+
+          <!-- Subtle decorative SVG silhouette (strictly inline SVG) -->
+          <svg class="sidebar-botanical" width="160" height="160" viewBox="0 0 160 160" fill="none" aria-hidden="true">
+            <path d="M24 150 C34 100, 65 70, 118 32" stroke="#d8ec4b" stroke-width="4" stroke-linecap="round"/>
+            <ellipse cx="64" cy="84" rx="22" ry="10" transform="rotate(-30 64 84)" fill="#d8ec4b"/>
+            <ellipse cx="98" cy="54" rx="18" ry="8" transform="rotate(-22 98 54)" fill="#d8ec4b"/>
+            <ellipse cx="52" cy="116" rx="19" ry="9" transform="rotate(20 52 116)" fill="#d8ec4b"/>
+          </svg>
+
+          <div class="sidebar-footer">
+            <div style="padding: 0 0.45rem;">
+              <div style="font-size: 13px; font-weight: 600;">{{ user.name }}</div>
+              <div style="font-size: 11.5px; color: rgba(244, 246, 239, 0.65);">{{ user.get_role_display }} account</div>
+            </div>
+            <form method="post" action="{% url 'logout' %}">
+              {% csrf_token %}
+              <button type="submit" class="btn btn-secondary btn-sm btn-block" style="background: rgba(255,255,255,0.1); color: #fff; border-color: rgba(255,255,255,0.18);">
+                Sign Out
+              </button>
+            </form>
+          </div>
+        </aside>
+      {% endif %}
+
+      <div class="nova-main-wrap">
+        <header class="topbar" id="site-header">
           {% if user.is_authenticated %}
-            <li><a href="{% url 'my_listings' %}" class="nav-link {% if current_url == 'my_listings' %}is-active{% endif %}">My Listings</a></li>
-          {% endif %}
-        </ul>
-      </nav>
-
-      <div class="header-actions">
-        {% if user.is_authenticated %}
-          <div class="user-menu">
-            <button type="button" class="user-pill" id="user-menu-btn" aria-expanded="false" aria-haspopup="true">
-              <span class="user-role-dot" aria-hidden="true"></span>
-              <span class="user-name">{{ user.name|truncatechars:16 }}</span>
-              <span class="role-chip">{{ user.get_role_display }}</span>
+            <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-label="Open menu" aria-controls="mobile-drawer" aria-expanded="false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>
+              </svg>
             </button>
-            <div class="user-dropdown" id="user-dropdown" role="menu" hidden>
-              <div class="user-dropdown-meta">
-                <strong>{{ user.name }}</strong>
-                <span>{{ user.email }}</span>
+
+            <form class="topbar-search-form" action="{% url 'browse' %}" method="get" role="search">
+              <svg class="topbar-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                <circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.2" y2="16.2"/>
+              </svg>
+              <input type="text" name="q" value="{{ keyword|default:'' }}" class="topbar-search-input" placeholder="Search materials, categories, or areas..." aria-label="Search surplus materials">
+            </form>
+
+            <div class="topbar-actions">
+              <div class="user-menu">
+                <button type="button" class="avatar-btn" id="user-menu-btn" aria-expanded="false" aria-haspopup="true">
+                  <span class="avatar-circle" aria-hidden="true">{{ user.name|slice:":1"|upper }}</span>
+                  <span class="topbar-cta-desktop">{{ user.name|truncatechars:14 }}</span>
+                </button>
+                <div class="user-dropdown" id="user-dropdown" role="menu" hidden>
+                  <div class="user-dropdown-meta">
+                    <strong>{{ user.name }}</strong>
+                    <span>{{ user.email }}</span>
+                  </div>
+                  <a href="{% url 'my_listings' %}" class="dropdown-item" role="menuitem">My Listings</a>
+                  <form method="post" action="{% url 'logout' %}">
+                    {% csrf_token %}
+                    <button type="submit" class="dropdown-item dropdown-logout" role="menuitem">Sign Out</button>
+                  </form>
+                </div>
               </div>
-              <a href="{% url 'my_listings' %}" class="dropdown-item" role="menuitem">My Listings</a>
-              <a href="{% url 'sell' %}" class="dropdown-item" role="menuitem">Post Material</a>
-              <a href="{% url 'choose_role' %}" class="dropdown-item" role="menuitem">Switch Buy / Sell</a>
-              <form method="post" action="{% url 'logout' %}" class="dropdown-form">
-                {% csrf_token %}
-                <button type="submit" class="dropdown-item dropdown-logout" role="menuitem">Sign Out</button>
-              </form>
+            </div>
+          {% else %}
+            <a href="{% url 'login' %}" class="sidebar-brand" style="padding: 0;">
+              <span class="brand-mark" aria-hidden="true">B</span>
+              <span>
+                <span class="brand-name" style="color: var(--text);">BuildBack</span>
+                <span class="brand-sub" style="color: var(--muted);">Local Surplus Materials</span>
+              </span>
+            </a>
+
+            <div class="topbar-actions">
+              {% if current_url != 'login' %}
+                <a href="{% url 'login' %}" class="btn btn-secondary btn-sm">Sign In</a>
+              {% endif %}
+              {% if current_url != 'register' %}
+                <a href="{% url 'register' %}" class="btn btn-primary btn-sm">Create Account</a>
+              {% endif %}
+            </div>
+          {% endif %}
+        </header>
+
+        {% block subheader %}
+        <div class="page-subheader">
+          <div>
+            <p class="greeting-text">
+              {% if user.is_authenticated %}{{ greeting|default:"Welcome" }}, {{ user.name }}{% else %}Register or sign in to access BuildBack{% endif %}
+            </p>
+            <div class="title-row">
+              <h1 class="page-title">{% block page_title %}Marketplace Overview{% endblock %}</h1>
+              {% block title_badge %}{% endblock %}
             </div>
           </div>
-        {% else %}
-          <a href="{% url 'login' %}" class="nav-link {% if current_url == 'login' %}is-active{% endif %}">Login</a>
-          <a href="{% url 'register' %}" class="nav-link {% if current_url == 'register' %}is-active{% endif %}">Register</a>
+
+          {% if user.is_authenticated %}
+            <div class="subheader-pills">
+              <span class="pill">
+                <span class="pill-dot" aria-hidden="true"></span>
+                Within {{ SEARCH_RADIUS_KM|floatformat:0 }} km
+              </span>
+              <a href="{% url 'browse' %}" class="pill pill--soft" title="Change search location">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                  <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>
+                </svg>
+                <span>{{ buyer_location.address|default:DEFAULT_LOCATION.address|truncatechars:26 }}</span>
+                <span class="label-muted">&bull; Change</span>
+              </a>
+            </div>
+          {% endif %}
+        </div>
+        {% endblock %}
+
+        {% if messages %}
+          <div class="flash-stack" aria-live="polite">
+            {% for message in messages %}
+              <div class="flash flash--{{ message.tags|default:'info' }}">
+                <span>{{ message }}</span>
+                <button type="button" class="flash-close" aria-label="Dismiss message">&times;</button>
+              </div>
+            {% endfor %}
+          </div>
         {% endif %}
 
-        <a href="{% url 'sell' %}" class="btn btn-outline btn-sm header-cta">Sell Materials</a>
+        <main id="main-content" style="flex: 1;">
+          {% block content %}{% endblock %}
+        </main>
 
-        <button type="button" class="menu-toggle" id="menu-toggle" aria-label="Open menu" aria-controls="mobile-drawer" aria-expanded="false">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-            <line x1="3" y1="6" x2="21" y2="6"></line>
-            <line x1="3" y1="12" x2="21" y2="12"></line>
-            <line x1="3" y1="18" x2="21" y2="18"></line>
-          </svg>
-        </button>
+        <footer class="site-footer" id="contact">
+          <div class="footer-links">
+            <strong>BuildBack</strong>
+            {% if user.is_authenticated %}
+              <a href="{% url 'home' %}">Dashboard</a>
+              <a href="{% url 'browse' %}">Browse Materials</a>
+              <a href="{% url 'my_listings' %}">My Listings</a>
+            {% endif %}
+          </div>
+          <div class="footer-links">
+            <span>{{ CONTACT_EMAIL }}</span>
+            <span>{{ CONTACT_PHONE }}</span>
+            <span>{{ CONTACT_ADDRESS }}</span>
+          </div>
+          <div class="footer-links">
+            <span>&copy; {{ CURRENT_YEAR }} BuildBack</span>
+            <a href="#contact" data-policy-note="Privacy: BuildBack stores only account credentials, seller-uploaded image URLs, and pickup coordinates for local discovery.">Privacy</a>
+            <a href="#contact" data-policy-note="Terms: Inspect materials on site before pickup. BuildBack does not process payments or broker deals.">Terms</a>
+          </div>
+        </footer>
       </div>
     </div>
-  </header>
+  </div>
 
-  <div class="mobile-backdrop" id="mobile-backdrop" hidden></div>
-  <aside class="mobile-drawer" id="mobile-drawer" aria-label="Mobile menu" aria-hidden="true">
-    <div class="mobile-drawer-head">
-      <span class="brand-name">BUILDBACK</span>
-      <button type="button" class="menu-close" id="menu-close" aria-label="Close menu">
-        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
-      </button>
-    </div>
-    <nav class="mobile-nav" aria-label="Mobile navigation">
-      <a href="{% url 'home' %}" class="mobile-link {% if current_url == 'home' %}is-active{% endif %}">Home</a>
-      <a href="{% url 'browse' %}" class="mobile-link {% if current_url == 'browse' %}is-active{% endif %}">Browse Materials</a>
-      <a href="{% url 'sell' %}" class="mobile-link {% if current_url == 'sell' %}is-active{% endif %}">Sell Materials</a>
-      <a href="{% url 'home' %}#how-it-works" class="mobile-link">How It Works</a>
-      <a href="#contact" class="mobile-link">Contact</a>
-      {% if user.is_authenticated %}
+  {% if user.is_authenticated %}
+    <div class="mobile-backdrop" id="mobile-backdrop" hidden></div>
+    <aside class="mobile-drawer" id="mobile-drawer" aria-label="Mobile menu" aria-hidden="true">
+      <div class="mobile-drawer-head">
+        <span class="brand-name">BuildBack</span>
+        <button type="button" class="icon-btn icon-btn--sm" id="menu-close" aria-label="Close menu">&times;</button>
+      </div>
+      <nav class="mobile-nav" aria-label="Mobile navigation">
+        <a href="{% url 'home' %}" class="mobile-link {% if current_url == 'home' %}is-active{% endif %}">Dashboard</a>
+        <a href="{% url 'browse' %}" class="mobile-link {% if current_url == 'browse' %}is-active{% endif %}">Browse Materials</a>
+        <a href="{% url 'sell' %}" class="mobile-link {% if current_url == 'sell' %}is-active{% endif %}">Sell Materials</a>
         <a href="{% url 'my_listings' %}" class="mobile-link {% if current_url == 'my_listings' %}is-active{% endif %}">My Listings</a>
-        <a href="{% url 'choose_role' %}" class="mobile-link {% if current_url == 'choose_role' %}is-active{% endif %}">Switch Buy / Sell</a>
-        <div class="mobile-user-box">
-          <span class="role-chip">{{ user.get_role_display }}</span>
-          <span>{{ user.name }}</span>
-        </div>
         <form method="post" action="{% url 'logout' %}">
           {% csrf_token %}
-          <button type="submit" class="btn btn-outline btn-block">Sign Out</button>
+          <button type="submit" class="btn btn-secondary btn-block" style="margin-top: 0.5rem;">Sign Out</button>
         </form>
-      {% else %}
-        <div class="mobile-auth-row">
-          <a href="{% url 'login' %}" class="btn btn-outline btn-block">Login</a>
-          <a href="{% url 'register' %}" class="btn btn-gold btn-block">Register</a>
-        </div>
-      {% endif %}
-    </nav>
-  </aside>
-  {% endwith %}
-
-  {% if messages %}
-    <div class="flash-stack" aria-live="polite">
-      {% for message in messages %}
-        <div class="flash flash--{{ message.tags|default:'info' }}">
-          <span>{{ message }}</span>
-          <button type="button" class="flash-close" aria-label="Dismiss message">&times;</button>
-        </div>
-      {% endfor %}
-    </div>
+      </nav>
+    </aside>
   {% endif %}
-
-  <main id="main-content">
-    {% block content %}{% endblock %}
-  </main>
-
-  <footer class="site-footer" id="contact">
-    <div class="container footer-grid">
-      <div class="footer-brand">
-        <a href="{% url 'home' %}" class="brand">
-          <span class="brand-mark" aria-hidden="true">B</span>
-          <span class="brand-copy">
-            <span class="brand-name">BUILDBACK</span>
-            <span class="brand-tagline">Surplus Materials, Second Life</span>
-          </span>
-        </a>
-        <p class="footer-blurb">
-          Connecting builders, homeowners, and contractors within a 20 km local radius to turn leftover site materials into measurable savings.
-        </p>
-        <div class="social-links" aria-label="Social links">
-          <a href="#contact" class="social-icon" aria-label="BuildBack Instagram">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="2" y="2" width="20" height="20" rx="5"/><path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z"/><line x1="17.5" y1="6.5" x2="17.51" y2="6.5"/></svg>
-          </a>
-          <a href="#contact" class="social-icon" aria-label="BuildBack LinkedIn">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-4 0v7h-4v-7a6 6 0 0 1 6-6z"/><rect x="2" y="9" width="4" height="12"/><circle cx="4" cy="4" r="2"/></svg>
-          </a>
-          <a href="#contact" class="social-icon" aria-label="BuildBack X">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 4l16 16M20 4L4 20"/></svg>
-          </a>
-        </div>
-      </div>
-
-      <div class="footer-col">
-        <h3 class="footer-heading">Marketplace</h3>
-        <ul class="footer-links">
-          <li><a href="{% url 'browse' %}">Browse Nearby</a></li>
-          <li><a href="{% url 'sell' %}">Post Leftover Stock</a></li>
-          <li><a href="{% url 'home' %}#how-it-works">How It Works</a></li>
-          <li><a href="{% url 'my_listings' %}">My Listings</a></li>
-        </ul>
-      </div>
-
-      <div class="footer-col">
-        <h3 class="footer-heading">Categories</h3>
-        <ul class="footer-links">
-          <li><a href="{% url 'browse' %}?category=tiles">Tiles &amp; Stone</a></li>
-          <li><a href="{% url 'browse' %}?category=cement">Cement &amp; Mortar</a></li>
-          <li><a href="{% url 'browse' %}?category=bricks">Bricks &amp; Blocks</a></li>
-          <li><a href="{% url 'browse' %}?category=steel">Steel &amp; Rebar</a></li>
-          <li><a href="{% url 'browse' %}?category=pipes">Pipes &amp; Fittings</a></li>
-        </ul>
-      </div>
-
-      <div class="footer-col">
-        <h3 class="footer-heading">Contact</h3>
-        <ul class="footer-contact">
-          <li><a href="mailto:{{ CONTACT_EMAIL }}">{{ CONTACT_EMAIL }}</a></li>
-          <li><a href="tel:{{ CONTACT_PHONE|cut:' ' }}">{{ CONTACT_PHONE }}</a></li>
-          <li>{{ CONTACT_ADDRESS }}</li>
-          <li>Search Radius: {{ SEARCH_RADIUS_KM|floatformat:0 }} km</li>
-        </ul>
-      </div>
-    </div>
-
-    <div class="container footer-bottom">
-      <p>&copy; {{ CURRENT_YEAR }} BuildBack. All rights reserved.</p>
-      <div class="footer-legal">
-        <a href="#contact" data-policy-note="Privacy: BuildBack stores only account details, listing media URLs, and pickup coordinates needed for local discovery.">Privacy</a>
-        <a href="#contact" data-policy-note="Terms: Buyers verify material condition in person before pickup. BuildBack does not process payments.">Terms</a>
-      </div>
-    </div>
-  </footer>
+  {% endwith %}
 
   <script src="{% static 'js/main.js' %}"></script>
   {% block extra_scripts %}{% endblock %}

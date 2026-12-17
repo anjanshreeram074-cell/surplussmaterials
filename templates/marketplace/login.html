@@ -1,13 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Sign In — BuildBack{% endblock %}
+{% block page_title %}Sign in{% endblock %}
 
 {% block content %}
-<section class="auth-wrap container">
-  <div class="card-surface auth-card">
-    <p class="eyebrow">WELCOME BACK</p>
-    <h1 class="section-heading" style="font-size: 2.2rem;">Sign In to BuildBack</h1>
-    <p class="section-lead" style="margin-bottom: 1.5rem; font-size: 0.92rem;">
-      Access your saved location, post surplus materials, or manage active listings.
+<section class="auth-wrap">
+  <div class="card">
+    <p class="eyebrow">ACCOUNT ACCESS</p>
+    <h2 class="card-title" style="font-size: 24px;">Welcome back to BuildBack</h2>
+    <p class="label-muted" style="margin: 0.35rem 0 1.25rem;">
+      Sign in with your registered email or phone number to browse, calculate transport savings, or sell leftover stock.
     </p>
 
     {% if form.non_field_errors %}
@@ -16,27 +17,31 @@
       </div>
     {% endif %}
 
-    <form method="post" class="form-grid" novalidate>
+    <form method="post" action="{% url 'login' %}" class="form-grid" novalidate>
       {% csrf_token %}
       {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
 
-      <div class="field-group">
-        <label for="{{ form.email.id_for_label }}">Email Address</label>
+      <div>
+        <label for="{{ form.email.id_for_label }}">Email or Phone Number</label>
         {{ form.email }}
+        <span class="field-hint">Enter your email address or 10-digit mobile number.</span>
         {% if form.email.errors %}<p class="field-error">{{ form.email.errors|striptags }}</p>{% endif %}
       </div>
 
-      <div class="field-group">
-        <label for="{{ form.password.id_for_label }}">Password</label>
+      <div>
+        <div style="display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem;">
+          <label for="{{ form.password.id_for_label }}">Password</label>
+          <a href="{% url 'password_reset' %}" style="font-size: 12px; color: var(--muted); font-weight: 500;">Forgot password?</a>
+        </div>
         {{ form.password }}
         {% if form.password.errors %}<p class="field-error">{{ form.password.errors|striptags }}</p>{% endif %}
       </div>
 
-      <button type="submit" class="btn btn-gold btn-block">Sign In</button>
+      <button type="submit" class="btn btn-primary btn-block">Sign In</button>
     </form>
 
-    <p class="field-hint" style="margin-top: 1.25rem; text-align: center;">
-      New to BuildBack? <a href="{% url 'register' %}" class="text-gold">Create an account</a>
+    <p class="label-muted" style="margin: 1.15rem 0 0; text-align: center;">
+      New to BuildBack? <a href="{% url 'register' %}" style="color: var(--text); font-weight: 500;">Create an account</a>
     </p>
   </div>
 </section>

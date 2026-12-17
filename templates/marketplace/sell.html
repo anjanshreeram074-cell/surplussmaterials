@@ -1,31 +1,28 @@
 {% extends "base.html" %}
 {% load static %}
 {% block title %}{% if is_edit %}Edit Listing{% else %}Sell Leftover Materials{% endif %} — BuildBack{% endblock %}
+{% block page_title %}{% if is_edit %}Edit material listing{% else %}Sell leftover materials{% endif %}{% endblock %}
 
 {% block content %}
-<section class="page-shell container">
-  <div class="page-header">
-    <p class="eyebrow">{% if is_edit %}UPDATE SURPLUS{% else %}POST IN UNDER 2 MINUTES{% endif %}</p>
-    <h1 class="section-heading">{% if is_edit %}Edit Material Listing{% else %}Sell Leftover Materials{% endif %}</h1>
-    <p class="section-lead">Share accurate quantities, real photos, and a site pickup pin so nearby buyers can calculate transport instantly.</p>
+{% if form.non_field_errors or image_errors %}
+  <div class="alert-inline" role="alert" style="margin-bottom: 1.1rem;">
+    {% for err in form.non_field_errors %}<div>{{ err }}</div>{% endfor %}
+    {% for err in image_errors %}<div>{{ err }}</div>{% endfor %}
   </div>
+{% endif %}
 
-  {% if form.non_field_errors or image_errors %}
-    <div class="alert-inline" role="alert" style="margin-bottom: 1.5rem; max-width: 860px;">
-      {% for err in form.non_field_errors %}<div>{{ err }}</div>{% endfor %}
-      {% for err in image_errors %}<div>{{ err }}</div>{% endfor %}
-    </div>
-  {% endif %}
+<form method="post" enctype="multipart/form-data" id="sell-form" class="sell-layout" novalidate>
+  {% csrf_token %}
+  {{ form.lat }}
+  {{ form.lng }}
 
-  <form method="post" enctype="multipart/form-data" id="sell-form" class="sell-layout" novalidate>
-    {% csrf_token %}
-    {{ form.lat }}
-    {{ form.lng }}
+  <div class="sell-stack">
+    <section class="card">
+      <p class="eyebrow">STEP 1</p>
+      <h2 class="card-title" style="margin-bottom: 1rem;">Material details &amp; pricing</h2>
 
-    <section class="card-surface">
-      <h2 class="sell-section-title">1. Material Details</h2>
       <div class="form-grid">
-        <div class="field-group">
+        <div>
           <label for="{{ form.name.id_for_label }}">Material Name</label>
           {{ form.name }}
           {% if form.name.errors %}<p class="field-error">{{ form.name.errors|striptags }}</p>{% endif %}
@@ -33,13 +30,12 @@
         </div>
 
         <div class="form-row-2">
-          <div class="field-group">
+          <div>
             <label for="{{ form.category.id_for_label }}">Category</label>
             {{ form.category }}
             {% if form.category.errors %}<p class="field-error">{{ form.category.errors|striptags }}</p>{% endif %}
           </div>
-
-          <div class="field-group">
+          <div>
             <label for="{{ form.condition.id_for_label }}">Condition</label>
             {{ form.condition }}
             {% if form.condition.errors %}<p class="field-error">{{ form.condition.errors|striptags }}</p>{% endif %}
@@ -47,14 +43,13 @@
         </div>
 
         <div class="form-row-2">
-          <div class="field-group">
+          <div>
             <label for="{{ form.quantity.id_for_label }}">Quantity Available</label>
             {{ form.quantity }}
             {% if form.quantity.errors %}<p class="field-error">{{ form.quantity.errors|striptags }}</p>{% endif %}
             <p class="field-error" data-client-error="quantity" hidden></p>
           </div>
-
-          <div class="field-group">
+          <div>
             <label for="{{ form.unit.id_for_label }}">Unit</label>
             {{ form.unit }}
             <datalist id="unit-suggestions">
@@ -68,38 +63,39 @@
             {% if form.unit.errors %}<p class="field-error">{{ form.unit.errors|striptags }}</p>{% endif %}
           </div>
         </div>
-      </div>
-    </section>
 
-    <section class="card-surface">
-      <h2 class="sell-section-title">2. Pricing &amp; Savings Baseline</h2>
-      <div class="form-row-2">
-        <div class="field-group">
-          <label for="{{ form.original_price.id_for_label }}">Original Retail Total (&#8377;)</label>
-          {{ form.original_price }}
-          <span class="field-hint">Used as baseline for buyer savings comparison.</span>
-          {% if form.original_price.errors %}<p class="field-error">{{ form.original_price.errors|striptags }}</p>{% endif %}
-          <p class="field-error" data-client-error="original_price" hidden></p>
-        </div>
-
-        <div class="field-group">
-          <label for="{{ form.selling_price.id_for_label }}">Your Selling Price (&#8377;)</label>
-          {{ form.selling_price }}
-          <span class="field-hint">Total price for the full listed quantity.</span>
-          {% if form.selling_price.errors %}<p class="field-error">{{ form.selling_price.errors|striptags }}</p>{% endif %}
-          <p class="field-error" data-client-error="selling_price" hidden></p>
+        <div class="form-row-2">
+          <div>
+            <label for="{{ form.original_price.id_for_label }}">Original Retail Total ({{ CURRENCY_SYMBOL }})</label>
+            {{ form.original_price }}
+            <span class="field-hint">Baseline used for buyer savings calculation.</span>
+            {% if form.original_price.errors %}<p class="field-error">{{ form.original_price.errors|striptags }}</p>{% endif %}
+            <p class="field-error" data-client-error="original_price" hidden></p>
+          </div>
+          <div>
+            <label for="{{ form.selling_price.id_for_label }}">Your Selling Price ({{ CURRENCY_SYMBOL }})</label>
+            {{ form.selling_price }}
+            <span class="field-hint">Total price for the listed quantity.</span>
+            {% if form.selling_price.errors %}<p class="field-error">{{ form.selling_price.errors|striptags }}</p>{% endif %}
+            <p class="field-error" data-client-error="selling_price" hidden></p>
+          </div>
         </div>
       </div>
     </section>
 
-    <section class="card-surface">
-      <h2 class="sell-section-title">3. Photos (1 to 5 Images)</h2>
+    <section class="card">
+      <p class="eyebrow">STEP 2</p>
+      <h2 class="card-title" style="margin-bottom: 0.4rem;">Photos (1 to 5 images)</h2>
+      <p class="field-hint" style="margin: 0 0 0.9rem;">
+        Upload real photos of the exact material; tiles must show tiles, cement must show cement.
+      </p>
+
       {% if existing_images %}
-        <p class="field-hint" style="margin-top: 0;">Existing photos (uncheck or click &times; to remove):</p>
-        <div class="thumb-grid" id="existing-thumb-grid">
+        <p class="field-hint" style="margin-top: 0;">Existing photos (click &times; to remove):</p>
+        <div class="thumb-grid" id="existing-thumb-grid" style="margin-bottom: 0.85rem;">
           {% for img in existing_images %}
             <div class="thumb-item" data-existing-id="{{ img.id }}">
-              <img src="{{ img.image_url }}" alt="Existing material photo {{ forloop.counter }}" loading="lazy">
+              <img src="{{ img.display_url }}" alt="Existing material photo {{ forloop.counter }}" loading="lazy">
               {% if forloop.first %}<span class="thumb-badge">Main</span>{% endif %}
               <input type="hidden" name="keep_image_ids" value="{{ img.id }}">
               <button type="button" class="thumb-remove" aria-label="Remove existing photo">&times;</button>
@@ -109,58 +105,139 @@
       {% endif %}
 
       <div class="dropzone" id="image-dropzone" tabindex="0" role="button" aria-label="Upload 1 to 5 material photos">
-        <p style="margin: 0 0 0.35rem; font-weight: 600;">Drag &amp; drop photos here, or click to browse</p>
-        <p class="field-hint" style="margin: 0;">JPG, PNG, or WEBP &bull; Max 5 MB each &bull; First image becomes the main cover</p>
+        <p style="margin: 0 0 0.25rem; font-weight: 500;">Drag &amp; drop photos here, or click to browse</p>
+        <p class="field-hint" style="margin: 0;">JPG, PNG, or WebP &bull; Max 5 MB each &bull; First image becomes main cover</p>
         <input type="file" id="id_images" name="images" accept="image/jpeg,image/png,image/webp" multiple hidden>
       </div>
       <p class="field-error" id="image-client-error" hidden></p>
       <div class="thumb-grid" id="new-thumb-grid"></div>
+      <div id="sell-photo-verifier" class="inner-block" style="margin-top: 0.9rem; background: var(--cream); border: 1px solid var(--cream-line);">
+        <div style="font-size: 13px; font-weight: 600;" id="verifier-title">Material Photo Verification</div>
+        <p class="label-muted" style="margin: 0.2rem 0 0; font-size: 12px;" id="verifier-subtitle">
+          Upload photos matching your selected category so buyers are not confused.
+        </p>
+        <div id="verifier-items" style="display: grid; gap: 0.35rem; margin-top: 0.5rem;"></div>
+      </div>
+
+      <div class="checkbox-row" style="margin-top: 1rem;">
+        {{ form.confirm_actual_photos }}
+        <label for="{{ form.confirm_actual_photos.id_for_label }}">
+          These photos show the actual material I am selling.
+        </label>
+      </div>
+      {% if form.confirm_actual_photos.errors %}
+        <p class="field-error">{{ form.confirm_actual_photos.errors|striptags }}</p>
+      {% endif %}
+      <p class="field-error" data-client-error="confirm_actual_photos" hidden></p>
     </section>
 
-    <section class="card-surface">
-      <h2 class="sell-section-title">4. Pickup Location</h2>
+    <section class="card">
+      <p class="eyebrow">STEP 3</p>
+      <h2 class="card-title" style="margin-bottom: 1rem;">Pickup location</h2>
+
       <div class="form-grid">
-        <div class="field-group">
+        <div>
           <label for="{{ form.address.id_for_label }}">Address / Area</label>
-          <div style="display: flex; gap: 0.65rem; flex-wrap: wrap;">
+          <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
             <div style="flex: 1; min-width: 220px;">{{ form.address }}</div>
-            <button type="button" id="sell-gps-btn" class="btn btn-outline btn-sm">Use GPS Location</button>
+            <button type="button" id="sell-gps-btn" class="btn btn-secondary btn-sm">Use GPS Location</button>
           </div>
           {% if form.lat.errors %}<p class="field-error">{{ form.lat.errors|striptags }}</p>{% endif %}
           <p class="field-error" data-client-error="location" hidden></p>
         </div>
 
-        <div id="sell-map" class="map-canvas" aria-label="Interactive pickup pin map">
-          Loading map pin selector...
+        <div class="map-shell">
+          <div id="sell-map" class="map-canvas" aria-label="Interactive pickup pin map">
+            Loading map pin selector...
+          </div>
         </div>
 
         <div class="form-row-2">
-          <div class="field-group">
-            <label for="sell-lat-display">Latitude (pin synced)</label>
+          <div>
+            <label for="sell-lat-display">Latitude</label>
             <input type="number" step="0.000001" id="sell-lat-display" value="{{ form.lat.value|default:'' }}">
           </div>
-          <div class="field-group">
-            <label for="sell-lng-display">Longitude (pin synced)</label>
+          <div>
+            <label for="sell-lng-display">Longitude</label>
             <input type="number" step="0.000001" id="sell-lng-display" value="{{ form.lng.value|default:'' }}">
           </div>
         </div>
       </div>
     </section>
 
-    <div style="display: flex; gap: 1rem; align-items: center;">
-      <button type="submit" id="sell-submit-btn" class="btn btn-gold">
+    <div style="display: flex; gap: 0.75rem; align-items: center; flex-wrap: wrap;">
+      <button type="submit" id="sell-submit-btn" class="btn btn-primary">
         {% if is_edit %}Save Changes{% else %}Publish Listing{% endif %}
       </button>
-      <a href="{% if is_edit %}{% url 'my_listings' %}{% else %}{% url 'browse' %}{% endif %}" class="btn btn-outline">Cancel</a>
+      <a href="{% if is_edit %}{% url 'my_listings' %}{% else %}{% url 'browse' %}{% endif %}" class="btn btn-secondary">Cancel</a>
     </div>
-  </form>
-</section>
+  </div>
+
+  <aside class="sell-preview-sticky" aria-label="Live listing preview">
+    <div class="card">
+      <div class="card-head" style="margin-bottom: 0.75rem;">
+        <div>
+          <p class="eyebrow">LIVE CARD PREVIEW</p>
+          <h2 class="card-title">Listing preview</h2>
+        </div>
+      </div>
+
+      <article class="listing-card" style="box-shadow: none;">
+        <div class="listing-thumb-link">
+          <div class="media-4-3" id="preview-media">
+            <div class="category-placeholder category-placeholder--tiles" id="preview-placeholder">
+              {% include "partials/category_icon.html" with category="tiles" %}
+              <span class="category-placeholder-label">No photo yet</span>
+            </div>
+          </div>
+          <span class="cond-chip cond-chip--unused badge-top-left" id="preview-condition">Unused</span>
+          <span class="pill badge-bottom-left">
+            <span class="pill-dot" aria-hidden="true"></span>
+            Pickup pin set
+          </span>
+        </div>
+
+        <div class="listing-body">
+          <p class="eyebrow" id="preview-category" style="margin-bottom: 0;">Tiles</p>
+          <h3 class="listing-title" id="preview-title">Your material listing title</h3>
+
+          <div class="listing-price-row">
+            <span class="listing-price" id="preview-selling">{{ CURRENCY_SYMBOL }}0</span>
+            <span class="listing-strike" id="preview-original">{{ CURRENCY_SYMBOL }}0</span>
+            <span class="delta-pill delta-pill--green" id="preview-savings">0% off</span>
+          </div>
+
+          <p class="label-muted" id="preview-qty" style="margin: 0;">0 units</p>
+
+          <div class="listing-actions">
+            <div class="contact-icon-group">
+              <span class="icon-btn icon-btn--sm" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+              </span>
+              <span class="icon-btn icon-btn--sm" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z"></path></svg>
+              </span>
+            </div>
+            <span class="btn btn-secondary btn-sm">Inspect &rarr;</span>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <div class="card card--cream">
+      <p class="eyebrow">PHOTO CHECKLIST</p>
+      <h3 class="card-title" style="font-size: 17px; margin-bottom: 0.5rem;">Tips for faster local pickup</h3>
+      <ul class="label-muted" style="margin: 0; padding-left: 1.1rem; display: grid; gap: 0.35rem;">
+        <li>Show the actual stacked boxes, bags, or bars in daylight.</li>
+        <li>Include one wide shot and one label/grade close-up.</li>
+        <li>First photo appears as the 4:3 card cover in search results.</li>
+      </ul>
+    </div>
+  </aside>
+</form>
 {% endblock %}
 
 {% block extra_scripts %}
-<script>
-  window.BUILDBACK_MAPS_KEY = "{{ GOOGLE_MAPS_API_KEY|escapejs }}";
-</script>
 <script src="{% static 'js/maps.js' %}"></script>
 <script src="{% static 'js/sell.js' %}"></script>
 {% endblock %}
