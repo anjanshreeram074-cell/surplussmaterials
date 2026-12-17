@@ -422,6 +422,12 @@ export default function EditMaterialPage({ params }) {
               role="button"
               aria-label="Add material photos"
               onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  fileInputRef.current?.click();
+                }
+              }}
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
@@ -438,7 +444,10 @@ export default function EditMaterialPage({ params }) {
                 accept="image/jpeg,image/png,image/webp"
                 multiple
                 hidden
-                onChange={(e) => addFiles(e.target.files)}
+                onChange={(e) => {
+                  addFiles(e.target.files);
+                  e.target.value = "";
+                }}
               />
             </div>
 

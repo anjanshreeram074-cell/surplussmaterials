@@ -49,15 +49,15 @@ function BrowseContent() {
   const [mapPins, setMapPins] = useState([]);
 
   const [vehicleDefaults, setVehicleDefaults] = useState({
-    bike: { label: "Bike", per_km_rate: 10, min_fare: 35 },
-    auto: { label: "Auto Rickshaw", per_km_rate: 18, min_fare: 60 },
-    mini_truck: { label: "Mini-Truck", per_km_rate: 32, min_fare: 180 },
+    bike: { label: "Bike / Two-Wheeler", per_km_rate: 12, min_fare: 60 },
+    auto: { label: "Auto / Three-Wheeler", per_km_rate: 20, min_fare: 150 },
+    "mini-truck": { label: "Mini-Truck", per_km_rate: 35, min_fare: 400 },
   });
   const [calcMatId, setCalcMatId] = useState("");
   const [calcQty, setCalcQty] = useState("");
   const [calcVehicle, setCalcVehicle] = useState("auto");
-  const [calcRate, setCalcRate] = useState("18");
-  const [calcMinFare, setCalcMinFare] = useState("60");
+  const [calcRate, setCalcRate] = useState("20");
+  const [calcMinFare, setCalcMinFare] = useState("150");
   const [calcNewUnit, setCalcNewUnit] = useState("");
   const [calcStatus, setCalcStatus] = useState("empty");
   const [calcError, setCalcError] = useState("");
@@ -70,6 +70,17 @@ function BrowseContent() {
 
   const debounceRef = useRef(null);
   const didSyncUrlRef = useRef(false);
+  const calcMatIdRef = useRef("");
+  const calcVehicleRef = useRef("auto");
+  const calcTouchedRef = useRef(false);
+
+  useEffect(() => {
+    calcMatIdRef.current = calcMatId;
+  }, [calcMatId]);
+
+  useEffect(() => {
+    calcVehicleRef.current = calcVehicle;
+  }, [calcVehicle]);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -139,8 +150,15 @@ function BrowseContent() {
       setHasNext(Boolean(res.data.has_next));
       setHasPrevious(Boolean(res.data.has_previous));
       if (res.data.categories) setCategories(res.data.categories);
-      if (res.data.vehicle_defaults) setVehicleDefaults(res.data.vehicle_defaults);
-      if (nextResults.length > 0 && !nextResults.some((item) => String(item.id) === String(calcMatId))) {
+      if (res.data.vehicle_defaults) {
+        setVehicleDefaults(res.data.vehicle_defaults);
+        const activeInfo = res.data.vehicle_defaults[calcVehicleRef.current];
+        if (activeInfo && !calcTouchedRef.current) {
+          setCalcRate(String(activeInfo.per_km_rate));
+          setCalcMinFare(String(activeInfo.min_fare));
+        }
+      }
+      if (nextResults.length > 0 && !nextResults.some((item) => String(item.id) === String(calcMatIdRef.current))) {
         setCalcMatId(String(nextResults[0].id));
         setCalcQty(String(nextResults[0].quantity));
         setCalcStatus("empty");
@@ -148,14 +166,14 @@ function BrowseContent() {
       }
       if (res.data.buyer_location) {
         setBuyerLocation(res.data.buyer_location);
-        if (!manualLat && res.data.buyer_location.lat !== undefined) {
-          setManualLat(String(res.data.buyer_location.lat));
-          setManualLng(String(res.data.buyer_location.lng));
+        if (res.data.buyer_location.lat !== undefined) {
+          setManualLat((prev) => prev || String(res.data.buyer_location.lat));
+          setManualLng((prev) => prev || String(res.data.buyer_location.lng));
         }
       }
       setMapPins(res.data.map_pins || []);
     },
-    [user, q, category, sort, page, lat, lng, address, manualLat, calcMatId, router]
+    [user, q, category, sort, page, lat, lng, address, router]
   );
 
   useEffect(() => {
@@ -222,6 +240,7 @@ function BrowseContent() {
   };
 
   const handleCalcVehicleChange = (nextVehicle) => {
+    calcTouchedRef.current = true;
     setCalcVehicle(nextVehicle);
     const info = vehicleDefaults[nextVehicle];
     if (info) {
@@ -611,7 +630,10 @@ function BrowseContent() {
                         step="0.5"
                         min="0"
                         value={calcRate}
-                        onChange={(e) => setCalcRate(e.target.value)}
+                        onChange={(e) => {
+                          calcTouchedRef.current = true;
+                          setCalcRate(e.target.value);
+                        }}
                       />
                     </div>
                     <div>
@@ -622,7 +644,10 @@ function BrowseContent() {
                         step="1"
                         min="0"
                         value={calcMinFare}
-                        onChange={(e) => setCalcMinFare(e.target.value)}
+                        onChange={(e) => {
+                          calcTouchedRef.current = true;
+                          setCalcMinFare(e.target.value);
+                        }}
                       />
                     </div>
                   </div>

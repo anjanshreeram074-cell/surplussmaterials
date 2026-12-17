@@ -258,3 +258,13 @@ class NextJsApiTests(TestCase):
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(len(mail.outbox), 1)
         self.assertIn("https://surplussmaterials.vercel.app/reset/", mail.outbox[0].body)
+
+    def test_api_calculator_rejects_non_integer_material_id(self):
+        self.client.force_login(self.buyer)
+        resp = self.client.post(
+            reverse("api_calculator_estimate"),
+            data=json.dumps({"material_id": "not-an-id", "quantity_needed": 1}),
+            content_type="application/json",
+        )
+        self.assertEqual(resp.status_code, 400)
+        self.assertFalse(resp.json()["ok"])

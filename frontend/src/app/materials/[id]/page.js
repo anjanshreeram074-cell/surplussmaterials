@@ -26,8 +26,8 @@ export default function MaterialDetailPage({ params }) {
   // Calculator state
   const [qtyNeeded, setQtyNeeded] = useState("");
   const [vehicle, setVehicle] = useState("auto");
-  const [perKmRate, setPerKmRate] = useState("18");
-  const [minFare, setMinFare] = useState("60");
+  const [perKmRate, setPerKmRate] = useState("20");
+  const [minFare, setMinFare] = useState("150");
   const [newUnitPrice, setNewUnitPrice] = useState("");
   const [buyerLat, setBuyerLat] = useState("");
   const [buyerLng, setBuyerLng] = useState("");
@@ -97,14 +97,27 @@ export default function MaterialDetailPage({ params }) {
   const handleUpdateGps = async () => {
     try {
       const coords = await requestBrowserGps();
-      setBuyerLat(coords.lat.toFixed(6));
-      setBuyerLng(coords.lng.toFixed(6));
+      const latStr = coords.lat.toFixed(6);
+      const lngStr = coords.lng.toFixed(6);
+      setBuyerLat(latStr);
+      setBuyerLng(lngStr);
       setBuyerLocation({
         lat: coords.lat,
         lng: coords.lng,
         address: "Current GPS location",
         is_default: false,
       });
+      const res = await apiFetch(
+        `/api/materials/${id}/?lat=${encodeURIComponent(latStr)}&lng=${encodeURIComponent(lngStr)}`
+      );
+      if (res.ok && res.data?.material) {
+        const mat = res.data.material;
+        setMaterial(mat);
+        if (mat.distance_km !== null && mat.distance_km !== undefined) {
+          const mins = mat.duration_minutes ? ` (~${mat.duration_minutes} min)` : "";
+          setDistanceDisplay(`${mat.distance_km} km${mins}`);
+        }
+      }
     } catch (err) {
       setCalcError(err.message || "Unable to access GPS.");
       setCalcState("error");

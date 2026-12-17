@@ -425,10 +425,15 @@ def api_dashboard_view(request):
 
     top_cat = max(category_breakdown, key=lambda c: c["count"]) if listings_count > 0 else None
     nearby_distances = [d for _m, _l, d in nearby_entries if d is not None]
-    avg_km = round(sum(nearby_distances) / len(nearby_distances), 1) if nearby_distances else 6.0
-    auto_avg_cost = round(max(float(VEHICLE_DEFAULTS["auto"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["auto"]["per_km_rate"])))
-    bike_avg_cost = round(max(float(VEHICLE_DEFAULTS["bike"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["bike"]["per_km_rate"])))
-    truck_avg_cost = round(max(float(VEHICLE_DEFAULTS["mini-truck"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["mini-truck"]["per_km_rate"])))
+    avg_km = round(sum(nearby_distances) / len(nearby_distances), 1) if nearby_distances else 0.0
+    if nearby_distances:
+        auto_avg_cost = round(max(float(VEHICLE_DEFAULTS["auto"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["auto"]["per_km_rate"])))
+        bike_avg_cost = round(max(float(VEHICLE_DEFAULTS["bike"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["bike"]["per_km_rate"])))
+        truck_avg_cost = round(max(float(VEHICLE_DEFAULTS["mini-truck"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["mini-truck"]["per_km_rate"])))
+    else:
+        auto_avg_cost = 0
+        bike_avg_cost = 0
+        truck_avg_cost = 0
 
     radius_pct = round((nearby_count / listings_count) * 100) if listings_count > 0 else 0
 

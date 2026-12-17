@@ -393,7 +393,10 @@ export default function SellPage() {
                 accept="image/jpeg,image/png,image/webp"
                 multiple
                 hidden
-                onChange={(e) => addFiles(e.target.files)}
+                onChange={(e) => {
+                  addFiles(e.target.files);
+                  e.target.value = "";
+                }}
               />
             </div>
 

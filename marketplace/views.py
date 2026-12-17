@@ -151,10 +151,15 @@ def home_view(request):
     top_cat = max(category_breakdown, key=lambda c: c["count"]) if listings_count > 0 else None
 
     nearby_distances = [e["distance_km"] for e in nearby_entries if e["distance_km"] is not None]
-    avg_km = round(sum(nearby_distances) / len(nearby_distances), 1) if nearby_distances else 6.0
-    auto_avg_cost = round(max(float(VEHICLE_DEFAULTS["auto"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["auto"]["per_km_rate"])))
-    bike_avg_cost = round(max(float(VEHICLE_DEFAULTS["bike"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["bike"]["per_km_rate"])))
-    truck_avg_cost = round(max(float(VEHICLE_DEFAULTS["mini-truck"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["mini-truck"]["per_km_rate"])))
+    avg_km = round(sum(nearby_distances) / len(nearby_distances), 1) if nearby_distances else 0.0
+    if nearby_distances:
+        auto_avg_cost = round(max(float(VEHICLE_DEFAULTS["auto"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["auto"]["per_km_rate"])))
+        bike_avg_cost = round(max(float(VEHICLE_DEFAULTS["bike"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["bike"]["per_km_rate"])))
+        truck_avg_cost = round(max(float(VEHICLE_DEFAULTS["mini-truck"]["min_fare"]), avg_km * float(VEHICLE_DEFAULTS["mini-truck"]["per_km_rate"])))
+    else:
+        auto_avg_cost = 0
+        bike_avg_cost = 0
+        truck_avg_cost = 0
     vehicle_total = max(1, bike_avg_cost + auto_avg_cost + truck_avg_cost)
     bike_pct = round((bike_avg_cost / vehicle_total) * 100)
     auto_pct = round((auto_avg_cost / vehicle_total) * 100)
@@ -480,7 +485,11 @@ def edit_material_view(request, pk):
         new_files = request.FILES.getlist("images")
 
         try:
-            valid_files = validate_uploaded_images(new_files, existing_count=len(kept_images))
+            valid_files = validate_uploaded_images(
+                new_files,
+                existing_count=len(kept_images),
+                expected_category=request.POST.get("category") or material.category,
+            )
         except ValidationError as exc:
             valid_files = []
             image_errors = list(exc.messages)
@@ -685,8 +694,14 @@ def calculator_estimate_view(request):
     material_id = payload.get("material_id") or payload.get("listing_id")
     if not material_id:
         return JsonResponse({"ok": False, "error": "material_id is required."}, status=400)
+    try:
+        material_pk = int(material_id)
+    except (TypeError, ValueError):
+        return JsonResponse({"ok": False, "error": "material_id must be a valid integer."}, status=400)
+    if material_pk <= 0:
+        return JsonResponse({"ok": False, "error": "material_id must be a positive integer."}, status=400)
 
-    material = get_object_or_404(Material, pk=material_id)
+    material = get_object_or_404(Material, pk=material_pk)
     if material.status != Material.STATUS_AVAILABLE:
         return JsonResponse({"ok": False, "error": "This material has already been marked as sold."}, status=400)
 

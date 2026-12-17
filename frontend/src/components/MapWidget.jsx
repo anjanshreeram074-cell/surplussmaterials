@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
 const SAGE_MAP_STYLES = [
@@ -25,7 +26,10 @@ function loadGoogleMaps(apiKey) {
     script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&libraries=places&callback=__buildBackNextMapsReady`;
     script.async = true;
     script.defer = true;
-    script.onerror = () => reject(new Error("Failed to load Google Maps"));
+    script.onerror = () => {
+      loadPromise = null;
+      reject(new Error("Failed to load Google Maps"));
+    };
     document.head.appendChild(script);
   });
   return loadPromise;
@@ -55,11 +59,25 @@ export default function MapWidget({
   currency = "₹",
   tall = false,
 }) {
+  const router = useRouter();
   const containerRef = useRef(null);
+  const onPickCoordsRef = useRef(onPickCoords);
+  const routerRef = useRef(router);
   const [fallback, setFallback] = useState(!apiKey);
 
   useEffect(() => {
+    onPickCoordsRef.current = onPickCoords;
+  }, [onPickCoords]);
+
+  useEffect(() => {
+    routerRef.current = router;
+  }, [router]);
+
+  const pinsKey = JSON.stringify(pins);
+
+  useEffect(() => {
     let cancelled = false;
+    const parsedPins = JSON.parse(pinsKey);
 
     loadGoogleMaps(apiKey)
       .then((maps) => {
@@ -68,7 +86,7 @@ export default function MapWidget({
         const center = { lat: Number(lat) || 12.9716, lng: Number(lng) || 77.5946 };
         const map = new maps.Map(containerRef.current, {
           center,
-          zoom: pins.length > 1 ? 12 : 14,
+          zoom: parsedPins.length > 1 ? 12 : 14,
           styles: SAGE_MAP_STYLES,
           mapTypeControl: false,
           streetViewControl: false,
@@ -81,24 +99,24 @@ export default function MapWidget({
             const p = marker.getPosition();
             geocoder.geocode({ location: p }, (results, status) => {
               const addr = status === "OK" && results?.[0] ? results[0].formatted_address : undefined;
-              onPickCoords?.(p.lat(), p.lng(), addr);
+              onPickCoordsRef.current?.(p.lat(), p.lng(), addr);
             });
           });
           map.addListener("click", (e) => {
             marker.setPosition(e.latLng);
-            onPickCoords?.(e.latLng.lat(), e.latLng.lng());
+            onPickCoordsRef.current?.(e.latLng.lat(), e.latLng.lng());
           });
-        } else if (pins.length === 0) {
+        } else if (parsedPins.length === 0) {
           new maps.Marker({ position: center, map });
         } else {
-          pins.forEach((pin) => {
+          parsedPins.forEach((pin) => {
             const marker = new maps.Marker({
               position: { lat: Number(pin.lat), lng: Number(pin.lng) },
               map,
               title: `${pin.title} (${currency}${Math.round(pin.price)})`,
             });
             marker.addListener("click", () => {
-              if (pin.url) window.location.href = pin.url;
+              if (pin.url) routerRef.current.push(pin.url);
             });
           });
         }
@@ -110,7 +128,7 @@ export default function MapWidget({
     return () => {
       cancelled = true;
     };
-  }, [apiKey, lat, lng, pins, draggable, onPickCoords, currency]);
+  }, [apiKey, lat, lng, pinsKey, draggable, currency]);
 
   return (
     <div className="map-shell">
@@ -126,7 +144,7 @@ export default function MapWidget({
               Location Pin: {Number(lat).toFixed(4)}, {Number(lng).toFixed(4)}
             </p>
             <p className="label-muted" style={{ margin: "0 0 0.75rem" }}>
-              Configure GOOGLE_MAPS_API_KEY in .env for interactive Google Map tiles.
+              Configure GOOGLE_MAPS_API_KEY in your backend environment for interactive Google Map tiles.
             </p>
             {pins.length > 0 ? (
               <div className="map-fallback-pins">

@@ -204,9 +204,9 @@ STORAGES = {
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # Google Maps keys (browser JS vs server-side Distance Matrix)
-GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "")
-GOOGLE_MAPS_SERVER_API_KEY = os.getenv(
-    "GOOGLE_MAPS_SERVER_API_KEY", GOOGLE_MAPS_API_KEY
+GOOGLE_MAPS_API_KEY = os.getenv("GOOGLE_MAPS_API_KEY", "").strip()
+GOOGLE_MAPS_SERVER_API_KEY = (
+    os.getenv("GOOGLE_MAPS_SERVER_API_KEY", "").strip() or GOOGLE_MAPS_API_KEY
 )
 
 # Cloudinary configuration
