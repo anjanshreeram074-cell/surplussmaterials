@@ -118,7 +118,7 @@ def upload_material_image(uploaded_file, watermark_text: str | None = None) -> s
     api_key = getattr(settings, "CLOUDINARY_API_KEY", "")
     api_secret = getattr(settings, "CLOUDINARY_API_SECRET", "")
     if not (cloud_name and api_key and api_secret):
-        if getattr(settings, "DEBUG", False):
+        if getattr(settings, "DEBUG", False) or getattr(settings, "ALLOW_LOCAL_MEDIA", False):
             media_dir = Path(settings.MEDIA_ROOT) / "materials"
             media_dir.mkdir(parents=True, exist_ok=True)
             filename = f"{uuid.uuid4().hex}{ext}"

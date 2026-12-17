@@ -193,7 +193,8 @@ STATICFILES_DIRS = [BASE_DIR / "static"]
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 MEDIA_URL = "/media/"
-MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_ROOT = Path(os.getenv("MEDIA_ROOT", str(BASE_DIR / "media")))
+ALLOW_LOCAL_MEDIA = os.getenv("ALLOW_LOCAL_MEDIA", "False").lower() in ("true", "1", "yes")
 
 STORAGES = {
     "default": {

@@ -342,3 +342,24 @@ class SearchAndViewsTests(TestCase):
                 saved_files = list((Path(tmpdir) / "materials").iterdir())
                 self.assertEqual(len(saved_files), 1)
                 self.assertEqual(saved_files[0].suffix, ".png")
+
+    @override_settings(
+        DEBUG=False,
+        ALLOW_LOCAL_MEDIA=True,
+        CLOUDINARY_CLOUD_NAME="",
+        CLOUDINARY_API_KEY="",
+        CLOUDINARY_API_SECRET="",
+    )
+    def test_allow_local_media_serves_and_saves_in_production_without_cloudinary(self):
+        import tempfile
+
+        img = make_test_image(name="site_brick.png", fmt="PNG", content_type="image/png")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with override_settings(MEDIA_ROOT=tmpdir):
+                url = upload_material_image(img)
+                self.assertTrue(url.startswith("/media/materials/"))
+                resp = self.client.get(url)
+                try:
+                    self.assertEqual(resp.status_code, 200)
+                finally:
+                    resp.close()
