@@ -59,6 +59,11 @@ export async function apiFetch(path, options = {}) {
         ok: false,
         error: "Security verification (CSRF) failed. Please refresh the page and try again.",
       };
+    } else if (resp.status === 404) {
+      data = {
+        ok: false,
+        error: "Backend endpoint not found (404). Deploy the latest backend commit and run migrations.",
+      };
     } else if (resp.status >= 502) {
       data = {
         ok: false,
