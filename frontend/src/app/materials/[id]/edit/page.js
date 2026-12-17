@@ -7,6 +7,7 @@ import AppShell from "@/components/AppShell";
 import CategoryPlaceholder from "@/components/CategoryPlaceholder";
 import MapWidget, { requestBrowserGps } from "@/components/MapWidget";
 import MaterialPhotoVerifier, { CATEGORY_INFO, checkFileCategoryMismatch } from "@/components/MaterialPhotoVerifier";
+import SiteProtectionBanner from "@/components/SiteProtectionBanner";
 import { useAuth } from "@/components/AuthContext";
 import { apiFetch } from "@/lib/api";
 import { prepareImagesForUpload } from "@/lib/imagePrep";
@@ -625,38 +626,14 @@ export default function EditMaterialPage({ params }) {
                 </div>
               </div>
 
-              {siteProtection?.protected ? (
-                <div
-                  className="inner-block"
-                  style={{
-                    border: siteProtection.requires_pin ? "1px solid var(--rust)" : "1px solid var(--green)",
-                    background: siteProtection.requires_pin ? "#fdf1ed" : "#eef6ef",
-                  }}
-                >
-                  {siteProtection.is_owner ? (
-                    <p style={{ margin: 0, fontSize: "13px", fontWeight: 600, color: "var(--green)" }}>
-                      Protected construction site matched: &ldquo;{siteProtection.site_name}&rdquo; (Owner verified)
-                    </p>
-                  ) : (
-                    <>
-                      <p style={{ margin: "0 0 0.5rem", fontSize: "13px", fontWeight: 600, color: "var(--rust)" }}>
-                        Protected construction site detected: &ldquo;{siteProtection.site_name}&rdquo;
-                      </p>
-                      <label htmlFor="edit-site-pin">Site Authorization PIN (from site owner)</label>
-                      <input
-                        id="edit-site-pin"
-                        type="password"
-                        value={siteAuthorizationPin}
-                        onChange={(e) => setSiteAuthorizationPin(e.target.value)}
-                        placeholder="Enter 4+ character Site Authorization PIN"
-                      />
-                      {fieldErrors.site_authorization_pin ? (
-                        <p className="field-error">{fieldErrors.site_authorization_pin}</p>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-              ) : null}
+              <SiteProtectionBanner
+                siteProtection={siteProtection}
+                siteAuthorizationPin={siteAuthorizationPin}
+                onChangePin={setSiteAuthorizationPin}
+                pinError={fieldErrors.site_authorization_pin || ""}
+                inputId="edit-site-pin"
+                onSiteRevoked={() => setSiteProtection({ protected: false, requires_pin: false })}
+              />
 
               <div className="checkbox-row">
                 <input

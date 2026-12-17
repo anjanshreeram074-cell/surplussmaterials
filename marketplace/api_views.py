@@ -30,9 +30,19 @@ from .forms import (
     MaterialPurchaseForm,
     RegisterForm,
     RoleChoiceForm,
+    SiteDisputeForm,
     normalize_phone_digits,
 )
-from .models import ConstructionSite, ListingReport, Location, Material, MaterialImage, MaterialPurchase, User
+from .models import (
+    ConstructionSite,
+    ListingReport,
+    Location,
+    Material,
+    MaterialImage,
+    MaterialPurchase,
+    SiteDispute,
+    User,
+)
 from .security import (
     clear_rate_limit,
     get_client_ip,
@@ -48,6 +58,7 @@ from .services.search import resolve_buyer_location, search_materials
 from .services.site_security import (
     check_duplicate_third_party_images,
     find_matching_protected_site,
+    find_overlapping_site,
     obfuscate_site_coordinates,
     verify_site_upload_authorization,
 )
@@ -1198,6 +1209,7 @@ def api_sites_collection_view(request):
                         "id": s.id,
                         "site_name": s.site_name,
                         "address": s.address,
+                        "permit_ref": s.permit_ref,
                         "lat": float(s.lat),
                         "lng": float(s.lng),
                         "radius_meters": s.radius_meters,
@@ -1220,12 +1232,38 @@ def api_sites_collection_view(request):
 
         form = ConstructionSiteForm(data=payload)
         if not form.is_valid():
-            return JsonResponse({"ok": False, "error": "Please check the site protection fields.", "errors": form.errors}, status=400)
+            first_err = next(iter(form.errors.values()))[0] if form.errors else "Please check the site protection fields."
+            return JsonResponse({"ok": False, "error": first_err, "errors": form.errors}, status=400)
+
+        overlap = find_overlapping_site(
+            lat=float(form.cleaned_data["lat"]),
+            lng=float(form.cleaned_data["lng"]),
+            radius_meters=form.cleaned_data["radius_meters"],
+            exclude_user=request.user,
+        )
+        if overlap is not None:
+            security_logger.warning(
+                "Blocked overlapping site registration user=%s existing_site=%s",
+                request.user.id,
+                overlap.id,
+            )
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "error": (
+                        f'This location overlaps an existing protected site ("{overlap.site_name}"). '
+                        "Use a tighter plot radius (50-300 m) or submit an ownership dispute if this is your plot."
+                    ),
+                    "overlapping_site_id": overlap.id,
+                },
+                status=409,
+            )
 
         site = ConstructionSite(
             owner=request.user,
             site_name=form.cleaned_data["site_name"],
             address=form.cleaned_data["address"],
+            permit_ref=form.cleaned_data["permit_ref"],
             lat=form.cleaned_data["lat"],
             lng=form.cleaned_data["lng"],
             radius_meters=form.cleaned_data["radius_meters"],
@@ -1240,6 +1278,7 @@ def api_sites_collection_view(request):
                     "id": site.id,
                     "site_name": site.site_name,
                     "address": site.address,
+                    "permit_ref": site.permit_ref,
                     "lat": float(site.lat),
                     "lng": float(site.lng),
                     "radius_meters": site.radius_meters,
@@ -1265,6 +1304,60 @@ def api_site_delete_view(request, pk):
 
 @never_cache
 @_api_login_required
+@require_POST
+def api_site_dispute_view(request, pk):
+    site = get_object_or_404(ConstructionSite, pk=pk, is_active=True)
+    if site.owner_id == request.user.id:
+        return JsonResponse({"ok": False, "error": "You already own this site lock."}, status=400)
+
+    if hit_rate_limit("site_dispute", f"user:{request.user.id}", limit=10, window_seconds=600):
+        return JsonResponse({"ok": False, "error": "Too many dispute requests. Please wait a few minutes."}, status=429)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    if SiteDispute.objects.filter(site=site, challenger=request.user).exists():
+        return JsonResponse({"ok": False, "error": "You have already submitted an ownership dispute for this site."}, status=409)
+
+    form = SiteDisputeForm(data=payload)
+    if not form.is_valid():
+        first_err = next(iter(form.errors.values()))[0] if form.errors else "Provide your permit/RERA reference."
+        return JsonResponse({"ok": False, "error": first_err, "errors": form.errors}, status=400)
+
+    with transaction.atomic():
+        dispute = SiteDispute.objects.create(
+            site=site,
+            challenger=request.user,
+            claimant_permit_ref=form.cleaned_data["claimant_permit_ref"],
+            details=form.cleaned_data["details"],
+        )
+        revoked = site.disputes.count() >= 2
+        if revoked:
+            site.is_active = False
+            site.save(update_fields=["is_active"])
+            site.disputes.update(status=SiteDispute.STATUS_REVOKED)
+            security_logger.warning("Disputed site lock auto-revoked site=%s challenger=%s", site.id, request.user.id)
+        else:
+            security_logger.warning("Site lock disputed site=%s challenger=%s", site.id, request.user.id)
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "revoked": revoked,
+            "dispute_id": dispute.id,
+            "message": (
+                "Multiple ownership disputes received — this site lock has been deactivated."
+                if revoked
+                else "Ownership dispute submitted for admin review against the registered permit reference."
+            ),
+        },
+        status=201,
+    )
+
+
+@never_cache
+@_api_login_required
 @require_GET
 def api_site_check_view(request):
     try:
@@ -1273,7 +1366,7 @@ def api_site_check_view(request):
     except (TypeError, ValueError):
         return JsonResponse({"ok": False, "error": "Valid lat and lng parameters are required."}, status=400)
 
-    site, dist_m = find_matching_protected_site(lat, lng)
+    site, dist_m = find_matching_protected_site(lat, lng, user=request.user)
     if site is None:
         return JsonResponse({"ok": True, "protected": False, "requires_pin": False})
 
@@ -1282,6 +1375,7 @@ def api_site_check_view(request):
         {
             "ok": True,
             "protected": True,
+            "site_id": site.id,
             "is_owner": is_owner,
             "requires_pin": not is_owner,
             "site_name": site.site_name,

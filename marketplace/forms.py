@@ -287,9 +287,10 @@ class MaterialForm(forms.ModelForm):
 class ConstructionSiteForm(forms.Form):
     site_name = forms.CharField(max_length=160)
     address = forms.CharField(max_length=255, required=False)
+    permit_ref = forms.CharField(min_length=4, max_length=120)
     lat = forms.DecimalField(max_digits=9, decimal_places=6, min_value=Decimal("-90"), max_value=Decimal("90"))
     lng = forms.DecimalField(max_digits=9, decimal_places=6, min_value=Decimal("-180"), max_value=Decimal("180"))
-    radius_meters = forms.IntegerField(min_value=50, max_value=5000, required=False, initial=300)
+    radius_meters = forms.IntegerField(min_value=50, max_value=300, required=False, initial=100)
     site_pin = forms.CharField(min_length=4, max_length=32)
 
     def clean_site_name(self):
@@ -301,14 +302,34 @@ class ConstructionSiteForm(forms.Form):
     def clean_address(self):
         return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("address", "")).strip()
 
+    def clean_permit_ref(self):
+        ref = re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data["permit_ref"]).strip()
+        if len(ref) < 4:
+            raise forms.ValidationError("Enter a valid Building Permit, RERA, or Contractor ID (min 4 characters).")
+        return ref
+
     def clean_radius_meters(self):
-        return self.cleaned_data.get("radius_meters") or 300
+        return self.cleaned_data.get("radius_meters") or 100
 
     def clean_site_pin(self):
         pin = self.cleaned_data["site_pin"].strip()
         if len(pin) < 4:
             raise forms.ValidationError("Site Authorization PIN must be at least 4 characters.")
         return pin
+
+
+class SiteDisputeForm(forms.Form):
+    claimant_permit_ref = forms.CharField(min_length=4, max_length=120)
+    details = forms.CharField(max_length=1000, required=False)
+
+    def clean_claimant_permit_ref(self):
+        ref = re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data["claimant_permit_ref"]).strip()
+        if len(ref) < 4:
+            raise forms.ValidationError("Enter your Building Permit, RERA, or Work-Order reference (min 4 characters).")
+        return ref
+
+    def clean_details(self):
+        return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("details", "")).strip()
 
 
 class ListingReportForm(forms.Form):

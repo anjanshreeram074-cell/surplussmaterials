@@ -41,9 +41,10 @@ export default function MyListingsPage() {
   const [sites, setSites] = useState([]);
   const [siteName, setSiteName] = useState("");
   const [siteAddress, setSiteAddress] = useState("");
+  const [sitePermitRef, setSitePermitRef] = useState("");
   const [siteLat, setSiteLat] = useState("");
   const [siteLng, setSiteLng] = useState("");
-  const [siteRadius, setSiteRadius] = useState("300");
+  const [siteRadius, setSiteRadius] = useState("100");
   const [sitePin, setSitePin] = useState("");
   const [siteBusy, setSiteBusy] = useState(false);
   const [siteMsg, setSiteMsg] = useState("");
@@ -131,8 +132,8 @@ export default function MyListingsPage() {
     e.preventDefault();
     setSiteErr("");
     setSiteMsg("");
-    if (!siteName.trim() || sitePin.trim().length < 4) {
-      setSiteErr("Enter a construction site name and a 4+ character Site Authorization PIN.");
+    if (!siteName.trim() || sitePin.trim().length < 4 || sitePermitRef.trim().length < 4) {
+      setSiteErr("Enter a site name, a 4+ char Building Permit/RERA ref, and a 4+ char Site PIN.");
       return;
     }
     setSiteBusy(true);
@@ -141,9 +142,10 @@ export default function MyListingsPage() {
       body: JSON.stringify({
         site_name: siteName.trim(),
         address: effectiveSiteAddress.trim(),
+        permit_ref: sitePermitRef.trim(),
         lat: Number(effectiveSiteLat),
         lng: Number(effectiveSiteLng),
-        radius_meters: Number(siteRadius) || 300,
+        radius_meters: Math.min(300, Math.max(50, Number(siteRadius) || 100)),
         site_pin: sitePin.trim(),
       }),
     });
@@ -154,6 +156,7 @@ export default function MyListingsPage() {
     }
     setSites((prev) => [res.data.site, ...prev]);
     setSiteName("");
+    setSitePermitRef("");
     setSitePin("");
     setSiteMsg(`Site "${res.data.site.site_name}" is now geofence-protected with your Site PIN.`);
   };
@@ -535,8 +538,8 @@ export default function MyListingsPage() {
             <span className="pill pill--soft">{sites.length} active lock{sites.length === 1 ? "" : "s"}</span>
           </div>
           <p className="label-muted" style={{ margin: "0 0 1rem" }}>
-            Register your construction site with a geofence and Site Authorization PIN. Any third party attempting to
-            upload leftover materials or photos pinned inside your site radius is blocked unless they have your PIN.
+            Register your construction plot (50–300 m radius) with a permit/RERA reference and Site Authorization PIN.
+            Overlapping claims are blocked, and verified neighbors on their own plots remain unaffected.
           </p>
 
           {user.is_seller ? (
@@ -554,6 +557,20 @@ export default function MyListingsPage() {
                   />
                 </div>
                 <div>
+                  <label htmlFor="site-permit-input">Building Permit / RERA / Work-Order Ref</label>
+                  <input
+                    id="site-permit-input"
+                    type="text"
+                    value={sitePermitRef}
+                    onChange={(e) => setSitePermitRef(e.target.value)}
+                    placeholder="e.g. RERA-KA-2026-8812"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-row-2">
+                <div>
                   <label htmlFor="site-pin-input">Site Authorization PIN (min 4 chars)</label>
                   <input
                     id="site-pin-input"
@@ -564,34 +581,32 @@ export default function MyListingsPage() {
                     required
                   />
                 </div>
-              </div>
-
-              <div className="form-row-2">
                 <div>
-                  <label htmlFor="site-addr-input">Site Address / Area</label>
-                  <div style={{ display: "flex", gap: "0.5rem" }}>
-                    <input
-                      id="site-addr-input"
-                      type="text"
-                      value={effectiveSiteAddress}
-                      onChange={(e) => setSiteAddress(e.target.value)}
-                      placeholder="Area or street"
-                    />
-                    <button type="button" className="btn btn-secondary btn-sm" onClick={handleUseSiteGps}>
-                      GPS
-                    </button>
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="site-radius-input">Protection Radius (meters)</label>
+                  <label htmlFor="site-radius-input">Plot Protection Radius (50–300 m)</label>
                   <input
                     id="site-radius-input"
                     type="number"
                     min="50"
-                    max="5000"
+                    max="300"
                     value={siteRadius}
                     onChange={(e) => setSiteRadius(e.target.value)}
                   />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="site-addr-input">Site Address / Area</label>
+                <div style={{ display: "flex", gap: "0.5rem" }}>
+                  <input
+                    id="site-addr-input"
+                    type="text"
+                    value={effectiveSiteAddress}
+                    onChange={(e) => setSiteAddress(e.target.value)}
+                    placeholder="Area or street"
+                  />
+                  <button type="button" className="btn btn-secondary btn-sm" onClick={handleUseSiteGps}>
+                    GPS
+                  </button>
                 </div>
               </div>
 
@@ -648,7 +663,8 @@ export default function MyListingsPage() {
                   <div>
                     <div style={{ fontWeight: 600, fontSize: "14px" }}>{s.site_name}</div>
                     <div className="label-muted" style={{ fontSize: "12px" }}>
-                      {s.address || `${s.lat.toFixed(4)}, ${s.lng.toFixed(4)}`} &bull; Geofence: {s.radius_meters} m
+                      {s.address || `${s.lat.toFixed(4)}, ${s.lng.toFixed(4)}`} &bull; Plot radius: {s.radius_meters} m
+                      {s.permit_ref ? ` • Ref: ${s.permit_ref}` : ""}
                     </div>
                   </div>
                   <button

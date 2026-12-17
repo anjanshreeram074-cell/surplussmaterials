@@ -1,7 +1,17 @@
 from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
-from .models import ConstructionSite, DistanceCache, ListingReport, Location, Material, MaterialImage, MaterialPurchase, User
+from .models import (
+    ConstructionSite,
+    DistanceCache,
+    ListingReport,
+    Location,
+    Material,
+    MaterialImage,
+    MaterialPurchase,
+    SiteDispute,
+    User,
+)
 
 
 @admin.register(User)
@@ -55,9 +65,16 @@ class DistanceCacheAdmin(admin.ModelAdmin):
 
 @admin.register(ConstructionSite)
 class ConstructionSiteAdmin(admin.ModelAdmin):
-    list_display = ("site_name", "owner", "radius_meters", "is_active", "created_at")
+    list_display = ("site_name", "owner", "permit_ref", "radius_meters", "is_active", "created_at")
     list_filter = ("is_active",)
-    search_fields = ("site_name", "address", "owner__email")
+    search_fields = ("site_name", "permit_ref", "address", "owner__email")
+
+
+@admin.register(SiteDispute)
+class SiteDisputeAdmin(admin.ModelAdmin):
+    list_display = ("site", "challenger", "claimant_permit_ref", "status", "created_at")
+    list_filter = ("status",)
+    search_fields = ("site__site_name", "claimant_permit_ref", "challenger__email")
 
 
 @admin.register(ListingReport)

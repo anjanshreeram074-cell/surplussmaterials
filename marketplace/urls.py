@@ -42,6 +42,7 @@ urlpatterns = [
     path("api/sites/", api_views.api_sites_collection_view, name="api_sites"),
     path("api/sites/check/", api_views.api_site_check_view, name="api_site_check"),
     path("api/sites/<int:pk>/delete/", api_views.api_site_delete_view, name="api_site_delete"),
+    path("api/sites/<int:pk>/dispute/", api_views.api_site_dispute_view, name="api_site_dispute"),
     path("api/my-listings/", api_views.api_my_listings_view, name="api_my_listings"),
     path("api/my-listings/acknowledge-sales/", api_views.api_my_listings_acknowledge_sales_view, name="api_my_listings_acknowledge_sales"),
     path("api/calculator/estimate/", api_views.api_calculator_estimate_view, name="api_calculator_estimate"),

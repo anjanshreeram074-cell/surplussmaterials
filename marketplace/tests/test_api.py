@@ -320,9 +320,10 @@ class NextJsApiTests(TestCase):
                 {
                     "site_name": "Skyline Tower Site",
                     "address": "Koramangala, Bengaluru",
+                    "permit_ref": "RERA-KA-2026-101",
                     "lat": 12.9352,
                     "lng": 77.6245,
-                    "radius_meters": 400,
+                    "radius_meters": 250,
                     "site_pin": "SITE8899",
                 }
             ),
@@ -470,9 +471,10 @@ class NextJsApiTests(TestCase):
             data=json.dumps(
                 {
                     "site_name": "Indiranagar Construction Site",
+                    "permit_ref": "BBMP-PERM-902",
                     "lat": 12.9784,
                     "lng": 77.6408,
-                    "radius_meters": 300,
+                    "radius_meters": 250,
                     "site_pin": "OWNER99",
                 }
             ),
@@ -605,3 +607,113 @@ class NextJsApiTests(TestCase):
         self.assertEqual(final_buy.json()["material"]["status"], Material.STATUS_SOLD)
         self.assertEqual(final_buy.json()["material"]["remaining_quantity"], 0.0)
         self.assertEqual(final_buy.json()["material"]["sold_quantity"], 10.0)
+
+    def test_same_area_radius_cap_overlap_block_neighbor_safe_and_dispute(self):
+        self.client.force_login(self.seller)
+
+        # Radius > 300 m is rejected
+        too_wide = self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "Too Wide Site",
+                    "permit_ref": "RERA-2026-01",
+                    "lat": 12.9716,
+                    "lng": 77.5946,
+                    "radius_meters": 1500,
+                    "site_pin": "PIN1111",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(too_wide.status_code, 400)
+
+        # Valid 100 m plot lock succeeds
+        site_a = self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "Plot A - Emerald",
+                    "permit_ref": "RERA-2026-A1",
+                    "lat": 12.9716,
+                    "lng": 77.5946,
+                    "radius_meters": 100,
+                    "site_pin": "PLOTA123",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(site_a.status_code, 201)
+        site_a_id = site_a.json()["site"]["id"]
+
+        # Overlapping site registration in same plot by another seller returns 409
+        neighbor = User.objects.create_user(
+            email="neighbor@buildback.test",
+            name="Neighbor Builder",
+            phone="+91 9876543255",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+        )
+        self.client.force_login(neighbor)
+        overlap_resp = self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "Squatter Plot A",
+                    "permit_ref": "FAKE-9999",
+                    "lat": 12.9717,
+                    "lng": 77.5947,
+                    "radius_meters": 150,
+                    "site_pin": "SQUAT99",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(overlap_resp.status_code, 409)
+
+        # Legitimate neighbor ~180 m away registers their own 100 m plot cleanly and passes site check
+        site_b = self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "Plot B - Neighbor Site",
+                    "permit_ref": "RERA-2026-B2",
+                    "lat": 12.9732,
+                    "lng": 77.5946,
+                    "radius_meters": 100,
+                    "site_pin": "PLOTB456",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(site_b.status_code, 201)
+
+        check_b = self.client.get(reverse("api_site_check"), {"lat": "12.9732", "lng": "77.5946"})
+        self.assertEqual(check_b.status_code, 200)
+        self.assertTrue(check_b.json()["is_owner"])
+        self.assertFalse(check_b.json()["requires_pin"])
+
+        # Two unique ownership disputes revoke a disputed site lock
+        d1 = self.client.post(
+            reverse("api_site_dispute", args=[site_a_id]),
+            data=json.dumps({"claimant_permit_ref": "BBMP-OWNER-1", "details": "Our active building permit."}),
+            content_type="application/json",
+        )
+        self.assertEqual(d1.status_code, 201)
+        self.assertFalse(d1.json()["revoked"])
+
+        challenger2 = User.objects.create_user(
+            email="owner2@buildback.test",
+            name="Co-Owner",
+            phone="+91 9876543244",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+        )
+        self.client.force_login(challenger2)
+        d2 = self.client.post(
+            reverse("api_site_dispute", args=[site_a_id]),
+            data=json.dumps({"claimant_permit_ref": "BBMP-OWNER-2", "details": "Verified site partner."}),
+            content_type="application/json",
+        )
+        self.assertEqual(d2.status_code, 201)
+        self.assertTrue(d2.json()["revoked"])

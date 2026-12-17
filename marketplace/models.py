@@ -108,7 +108,7 @@ def format_cloudinary_4_3(url: str) -> str:
 
 
 class ConstructionSite(models.Model):
-    """Registered construction site protected by a geofence and owner-issued authorization PIN."""
+    """Registered construction site protected by a plot-scale geofence and owner-issued authorization PIN."""
 
     owner = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -117,9 +117,10 @@ class ConstructionSite(models.Model):
     )
     site_name = models.CharField(max_length=160)
     address = models.CharField(max_length=255, blank=True, default="")
+    permit_ref = models.CharField(max_length=120, blank=True, default="")
     lat = models.DecimalField(max_digits=9, decimal_places=6)
     lng = models.DecimalField(max_digits=9, decimal_places=6)
-    radius_meters = models.PositiveIntegerField(default=300)
+    radius_meters = models.PositiveIntegerField(default=100)
     pin_hash = models.CharField(max_length=128)
     is_active = models.BooleanField(default=True, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -140,7 +141,7 @@ class ConstructionSite(models.Model):
                 name="chk_site_lng_range",
             ),
             models.CheckConstraint(
-                condition=models.Q(radius_meters__gte=50, radius_meters__lte=5000),
+                condition=models.Q(radius_meters__gte=50, radius_meters__lte=300),
                 name="chk_site_radius_range",
             ),
         ]
@@ -153,6 +154,47 @@ class ConstructionSite(models.Model):
 
     def check_pin(self, raw_pin: str) -> bool:
         return bool(raw_pin and self.pin_hash and check_password(raw_pin, self.pin_hash))
+
+
+class SiteDispute(models.Model):
+    """Ownership dispute submitted when another user claims a registered construction site plot."""
+
+    STATUS_PENDING = "pending"
+    STATUS_REVOKED = "resolved_revoked"
+    STATUS_DISMISSED = "dismissed"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending Review"),
+        (STATUS_REVOKED, "Site Lock Revoked"),
+        (STATUS_DISMISSED, "Dismissed"),
+    ]
+
+    site = models.ForeignKey(
+        ConstructionSite,
+        on_delete=models.CASCADE,
+        related_name="disputes",
+    )
+    challenger = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="site_disputes",
+    )
+    claimant_permit_ref = models.CharField(max_length=120)
+    details = models.TextField(max_length=1000, blank=True, default="")
+    status = models.CharField(max_length=24, choices=STATUS_CHOICES, default=STATUS_PENDING)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "site_disputes"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["site", "challenger"],
+                name="uniq_site_dispute_challenger",
+            ),
+        ]
+
+    def __str__(self):
+        return f"SiteDispute({self.site_id} by User:{self.challenger_id})"
 
 
 class Material(models.Model):

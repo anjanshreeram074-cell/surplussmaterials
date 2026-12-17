@@ -12,9 +12,13 @@ from marketplace.services.distance import bounding_box, haversine_km
 UNIFORM_HASHES = {"0" * 16, "f" * 16}
 
 
-def find_matching_protected_site(lat: float, lng: float):
-    """Return the closest active ConstructionSite whose geofence covers (lat, lng), or (None, None)."""
-    min_lat, max_lat, min_lng, max_lng = bounding_box(float(lat), float(lng), 5.0)
+def find_matching_protected_site(lat: float, lng: float, *, user=None):
+    """Return the matching active ConstructionSite covering (lat, lng).
+
+    Neighbor-safe rule: if `user` owns an active site covering (lat, lng),
+    that own site takes precedence over any touching neighbor's buffer.
+    """
+    min_lat, max_lat, min_lng, max_lng = bounding_box(float(lat), float(lng), 1.0)
     candidates = ConstructionSite.objects.filter(
         is_active=True,
         lat__gte=Decimal(str(round(min_lat, 6))),
@@ -23,20 +27,48 @@ def find_matching_protected_site(lat: float, lng: float):
         lng__lte=Decimal(str(round(max_lng, 6))),
     ).select_related("owner")
 
+    own_site = None
+    own_dist_m = None
     closest_site = None
     closest_dist_m = None
     for site in candidates:
         dist_m = haversine_km(float(lat), float(lng), float(site.lat), float(site.lng)) * 1000.0
         if dist_m <= float(site.radius_meters):
+            if user is not None and site.owner_id == user.id:
+                if own_dist_m is None or dist_m < own_dist_m:
+                    own_site = site
+                    own_dist_m = dist_m
             if closest_dist_m is None or dist_m < closest_dist_m:
                 closest_site = site
                 closest_dist_m = dist_m
+    if own_site is not None:
+        return own_site, own_dist_m
     return closest_site, closest_dist_m
+
+
+def find_overlapping_site(*, lat: float, lng: float, radius_meters: int, exclude_user=None):
+    """Detect if a new site center falls inside or swallows another owner's active ConstructionSite."""
+    min_lat, max_lat, min_lng, max_lng = bounding_box(float(lat), float(lng), 1.0)
+    qs = ConstructionSite.objects.filter(
+        is_active=True,
+        lat__gte=Decimal(str(round(min_lat, 6))),
+        lat__lte=Decimal(str(round(max_lat, 6))),
+        lng__gte=Decimal(str(round(min_lng, 6))),
+        lng__lte=Decimal(str(round(max_lng, 6))),
+    )
+    if exclude_user is not None:
+        qs = qs.exclude(owner=exclude_user)
+
+    for existing in qs:
+        dist_m = haversine_km(float(lat), float(lng), float(existing.lat), float(existing.lng)) * 1000.0
+        if dist_m <= max(float(existing.radius_meters), float(radius_meters)):
+            return existing
+    return None
 
 
 def verify_site_upload_authorization(*, user, lat: float, lng: float, site_pin: str = ""):
     """Enforce site-owner PIN protection if (lat, lng) falls inside a registered ConstructionSite."""
-    site, _dist_m = find_matching_protected_site(lat, lng)
+    site, _dist_m = find_matching_protected_site(lat, lng, user=user)
     if site is None:
         return None, False
 
