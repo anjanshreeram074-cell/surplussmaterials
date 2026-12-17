@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import AppShell from "@/components/AppShell";
 import CategoryPlaceholder from "@/components/CategoryPlaceholder";
+import { requestBrowserGps } from "@/components/MapWidget";
 import { useAuth } from "@/components/AuthContext";
 import { apiFetch } from "@/lib/api";
 
@@ -18,9 +19,14 @@ export default function MyListingsPage() {
     total_count: 0,
     active_count: 0,
     sold_count: 0,
+    review_count: 0,
     active_value: 0,
     avg_discount: 0,
+    unacknowledged_sales_count: 0,
+    total_units_sold: 0,
   });
+  const [recentPurchases, setRecentPurchases] = useState([]);
+  const [ackBusy, setAckBusy] = useState(false);
   const [results, setResults] = useState([]);
   const [pages, setPages] = useState(1);
   const [hasNext, setHasNext] = useState(false);
@@ -30,6 +36,18 @@ export default function MyListingsPage() {
   const [errorMsg, setErrorMsg] = useState("");
   const [actionBusyId, setActionBusyId] = useState(null);
   const [deleteTarget, setDeleteTarget] = useState(null);
+
+  // Protected Construction Sites state
+  const [sites, setSites] = useState([]);
+  const [siteName, setSiteName] = useState("");
+  const [siteAddress, setSiteAddress] = useState("");
+  const [siteLat, setSiteLat] = useState("");
+  const [siteLng, setSiteLng] = useState("");
+  const [siteRadius, setSiteRadius] = useState("300");
+  const [sitePin, setSitePin] = useState("");
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [siteMsg, setSiteMsg] = useState("");
+  const [siteErr, setSiteErr] = useState("");
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -54,10 +72,14 @@ export default function MyListingsPage() {
           total_count: 0,
           active_count: 0,
           sold_count: 0,
+          review_count: 0,
           active_value: 0,
           avg_discount: 0,
+          unacknowledged_sales_count: 0,
+          total_units_sold: 0,
         }
       );
+      setRecentPurchases(res.data.recent_purchases || []);
       setResults(res.data.results || []);
       setPages(res.data.pages || 1);
       setHasNext(Boolean(res.data.has_next));
@@ -80,10 +102,84 @@ export default function MyListingsPage() {
     apiFetch(`/api/my-listings/?status=${statusFilter}&page=${page}`).then((res) => {
       if (active) applyResponse(res);
     });
+    apiFetch("/api/sites/").then((res) => {
+      if (active && res.ok && res.data?.ok) {
+        setSites(res.data.sites || []);
+      }
+    });
     return () => {
       active = false;
     };
   }, [user, statusFilter, page, applyResponse]);
+
+  const effectiveSiteLat = siteLat !== "" ? siteLat : String(config?.default_location?.lat ?? 12.9716);
+  const effectiveSiteLng = siteLng !== "" ? siteLng : String(config?.default_location?.lng ?? 77.5946);
+  const effectiveSiteAddress = siteAddress !== "" ? siteAddress : config?.default_location?.address || "";
+
+  const handleUseSiteGps = async () => {
+    setSiteErr("");
+    try {
+      const coords = await requestBrowserGps();
+      setSiteLat(coords.lat.toFixed(6));
+      setSiteLng(coords.lng.toFixed(6));
+    } catch (err) {
+      setSiteErr(err.message || "Could not read GPS location.");
+    }
+  };
+
+  const handleCreateSite = async (e) => {
+    e.preventDefault();
+    setSiteErr("");
+    setSiteMsg("");
+    if (!siteName.trim() || sitePin.trim().length < 4) {
+      setSiteErr("Enter a construction site name and a 4+ character Site Authorization PIN.");
+      return;
+    }
+    setSiteBusy(true);
+    const res = await apiFetch("/api/sites/", {
+      method: "POST",
+      body: JSON.stringify({
+        site_name: siteName.trim(),
+        address: effectiveSiteAddress.trim(),
+        lat: Number(effectiveSiteLat),
+        lng: Number(effectiveSiteLng),
+        radius_meters: Number(siteRadius) || 300,
+        site_pin: sitePin.trim(),
+      }),
+    });
+    setSiteBusy(false);
+    if (!res.ok || !res.data?.ok) {
+      setSiteErr(res.data?.error || "Could not protect construction site.");
+      return;
+    }
+    setSites((prev) => [res.data.site, ...prev]);
+    setSiteName("");
+    setSitePin("");
+    setSiteMsg(`Site "${res.data.site.site_name}" is now geofence-protected with your Site PIN.`);
+  };
+
+  const handleRemoveSite = async (siteId) => {
+    const res = await apiFetch(`/api/sites/${siteId}/delete/`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.ok && res.data?.ok) {
+      setSites((prev) => prev.filter((s) => s.id !== siteId));
+    }
+  };
+
+  const handleAcknowledgeSales = async () => {
+    setAckBusy(true);
+    const res = await apiFetch("/api/my-listings/acknowledge-sales/", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    setAckBusy(false);
+    if (res.ok && res.data?.ok) {
+      setDashboard((prev) => ({ ...prev, unacknowledged_sales_count: 0 }));
+      setRecentPurchases((prev) => prev.map((p) => ({ ...p, seller_acknowledged: true })));
+    }
+  };
 
   const handleMarkSold = async (materialId) => {
     setActionBusyId(materialId);
@@ -175,6 +271,70 @@ export default function MyListingsPage() {
           </article>
         </section>
 
+        {recentPurchases.length > 0 ? (
+          <section className="card card--cream" aria-labelledby="buyer-updates-heading">
+            <div className="card-head">
+              <div>
+                <p className="eyebrow">LIVE QUANTITY UPDATES</p>
+                <h2 className="card-title" id="buyer-updates-heading">
+                  Buyer Purchase Updates
+                  {dashboard.unacknowledged_sales_count > 0
+                    ? ` (${dashboard.unacknowledged_sales_count} new)`
+                    : ""}
+                </h2>
+              </div>
+              {dashboard.unacknowledged_sales_count > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={ackBusy}
+                  onClick={handleAcknowledgeSales}
+                >
+                  {ackBusy ? "Saving..." : "Mark Updates Seen"}
+                </button>
+              ) : (
+                <span className="delta-pill delta-pill--green">All caught up</span>
+              )}
+            </div>
+
+            <div style={{ display: "grid", gap: "0.55rem" }}>
+              {recentPurchases.map((p) => (
+                <div
+                  key={p.id}
+                  className="inner-block"
+                  style={{
+                    background: "#fff",
+                    border: !p.seller_acknowledged ? "1px solid var(--green)" : "1px solid var(--line)",
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "0.75rem",
+                    flexWrap: "wrap",
+                  }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "14px" }}>
+                      {p.buyer_name} bought {p.quantity_bought} out of {p.initial_quantity} {p.unit} of{" "}
+                      <Link href={`/materials/${p.material_id}`}>{p.material_name}</Link>
+                    </div>
+                    <div className="label-muted" style={{ fontSize: "12px" }}>
+                      Remaining stock: {p.remaining_after} {p.unit} &bull; Order value: {currency}
+                      {p.total_amount}
+                      {p.buyer_phone ? ` • Buyer phone: ${p.buyer_phone}` : ""}
+                      {p.note ? ` • Note: ${p.note}` : ""}
+                    </div>
+                  </div>
+                  {!p.seller_acknowledged ? (
+                    <span className="delta-pill delta-pill--green">New</span>
+                  ) : (
+                    <span className="pill pill--soft">Seen</span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         <div className="browse-toolbar">
           <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }} role="navigation" aria-label="Filter listings by status">
             <button
@@ -207,6 +367,18 @@ export default function MyListingsPage() {
             >
               Sold ({dashboard.sold_count})
             </button>
+            {dashboard.review_count > 0 ? (
+              <button
+                type="button"
+                className={`btn btn-sm ${statusFilter === "under_review" ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => {
+                  setStatusFilter("under_review");
+                  setPage(1);
+                }}
+              >
+                Under Review ({dashboard.review_count})
+              </button>
+            ) : null}
           </div>
 
           <Link href="/sell" className="btn btn-primary btn-sm">
@@ -260,7 +432,11 @@ export default function MyListingsPage() {
                         {currency}
                         {Math.round(mat.selling_price)}
                       </strong>{" "}
-                      for {mat.quantity} {mat.unit} ({currency}
+                      for {mat.quantity} {mat.unit}
+                      {mat.sold_quantity > 0
+                        ? ` (${mat.sold_quantity} / ${mat.initial_quantity} ${mat.unit} bought • ${mat.remaining_quantity} remaining)`
+                        : ""}{" "}
+                      ({currency}
                       {mat.unit_selling_price}/{mat.unit} &bull; {mat.savings_percent}% off) &bull; Posted{" "}
                       {mat.created_at
                         ? new Date(mat.created_at).toLocaleDateString("en-IN", {
@@ -347,6 +523,146 @@ export default function MyListingsPage() {
             </Link>
           </div>
         )}
+
+        <section className="card" aria-labelledby="protected-sites-heading">
+          <div className="card-head">
+            <div>
+              <p className="eyebrow">SITE ANTI-MISUSE LOCK</p>
+              <h2 className="card-title" id="protected-sites-heading">
+                Protected Construction Sites
+              </h2>
+            </div>
+            <span className="pill pill--soft">{sites.length} active lock{sites.length === 1 ? "" : "s"}</span>
+          </div>
+          <p className="label-muted" style={{ margin: "0 0 1rem" }}>
+            Register your construction site with a geofence and Site Authorization PIN. Any third party attempting to
+            upload leftover materials or photos pinned inside your site radius is blocked unless they have your PIN.
+          </p>
+
+          {user.is_seller ? (
+            <form className="form-grid" onSubmit={handleCreateSite} style={{ marginBottom: "1rem" }}>
+              <div className="form-row-2">
+                <div>
+                  <label htmlFor="site-name-input">Construction Site Name</label>
+                  <input
+                    id="site-name-input"
+                    type="text"
+                    value={siteName}
+                    onChange={(e) => setSiteName(e.target.value)}
+                    placeholder="e.g. Prestige Lakeside - Block B"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="site-pin-input">Site Authorization PIN (min 4 chars)</label>
+                  <input
+                    id="site-pin-input"
+                    type="password"
+                    value={sitePin}
+                    onChange={(e) => setSitePin(e.target.value)}
+                    placeholder="Secret PIN for authorized staff only"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="form-row-2">
+                <div>
+                  <label htmlFor="site-addr-input">Site Address / Area</label>
+                  <div style={{ display: "flex", gap: "0.5rem" }}>
+                    <input
+                      id="site-addr-input"
+                      type="text"
+                      value={effectiveSiteAddress}
+                      onChange={(e) => setSiteAddress(e.target.value)}
+                      placeholder="Area or street"
+                    />
+                    <button type="button" className="btn btn-secondary btn-sm" onClick={handleUseSiteGps}>
+                      GPS
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="site-radius-input">Protection Radius (meters)</label>
+                  <input
+                    id="site-radius-input"
+                    type="number"
+                    min="50"
+                    max="5000"
+                    value={siteRadius}
+                    onChange={(e) => setSiteRadius(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              <div className="form-row-2">
+                <div>
+                  <label htmlFor="site-lat-input">Latitude</label>
+                  <input
+                    id="site-lat-input"
+                    type="number"
+                    step="0.000001"
+                    value={effectiveSiteLat}
+                    onChange={(e) => setSiteLat(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="site-lng-input">Longitude</label>
+                  <input
+                    id="site-lng-input"
+                    type="number"
+                    step="0.000001"
+                    value={effectiveSiteLng}
+                    onChange={(e) => setSiteLng(e.target.value)}
+                    required
+                  />
+                </div>
+              </div>
+
+              {siteErr ? <p className="field-error">{siteErr}</p> : null}
+              {siteMsg ? (
+                <p style={{ margin: 0, fontSize: "13px", fontWeight: 600, color: "var(--green)" }}>{siteMsg}</p>
+              ) : null}
+
+              <div>
+                <button type="submit" className="btn btn-primary btn-sm" disabled={siteBusy}>
+                  {siteBusy ? "Protecting..." : "Protect Construction Site"}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <p className="label-muted" style={{ margin: "0 0 1rem" }}>
+              Switch to a Seller account in <Link href="/choose-role">Role Settings</Link> to register protected sites.
+            </p>
+          )}
+
+          {sites.length > 0 ? (
+            <div style={{ display: "grid", gap: "0.6rem" }}>
+              {sites.map((s) => (
+                <div
+                  key={s.id}
+                  className="inner-block"
+                  style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", flexWrap: "wrap" }}
+                >
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: "14px" }}>{s.site_name}</div>
+                    <div className="label-muted" style={{ fontSize: "12px" }}>
+                      {s.address || `${s.lat.toFixed(4)}, ${s.lng.toFixed(4)}`} &bull; Geofence: {s.radius_meters} m
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => handleRemoveSite(s.id)}
+                  >
+                    Remove Lock
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </section>
       </div>
 
       {deleteTarget ? (

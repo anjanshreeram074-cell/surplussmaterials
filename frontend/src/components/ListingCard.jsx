@@ -48,7 +48,9 @@ export default function ListingCard({ item, currency = "₹", showDistance = tru
         </div>
 
         <p className="label-muted" style={{ margin: 0 }}>
-          {item.quantity} {item.unit}
+          {item.sold_quantity > 0 && item.status === "available"
+            ? `${item.remaining_quantity} / ${item.initial_quantity} ${item.unit} left`
+            : `${item.quantity} ${item.unit}`}
           {item.location?.address ? ` • ${item.location.address.slice(0, 36)}` : ""}
         </p>
 

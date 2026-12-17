@@ -3,6 +3,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
+from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import PermissionsMixin
 from django.core.validators import MinValueValidator
 from django.db import models
@@ -106,6 +107,54 @@ def format_cloudinary_4_3(url: str) -> str:
     return url
 
 
+class ConstructionSite(models.Model):
+    """Registered construction site protected by a geofence and owner-issued authorization PIN."""
+
+    owner = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="construction_sites",
+    )
+    site_name = models.CharField(max_length=160)
+    address = models.CharField(max_length=255, blank=True, default="")
+    lat = models.DecimalField(max_digits=9, decimal_places=6)
+    lng = models.DecimalField(max_digits=9, decimal_places=6)
+    radius_meters = models.PositiveIntegerField(default=300)
+    pin_hash = models.CharField(max_length=128)
+    is_active = models.BooleanField(default=True, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "construction_sites"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["lat", "lng"], name="idx_sites_lat_lng"),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(lat__gte=Decimal("-90"), lat__lte=Decimal("90")),
+                name="chk_site_lat_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(lng__gte=Decimal("-180"), lng__lte=Decimal("180")),
+                name="chk_site_lng_range",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(radius_meters__gte=50, radius_meters__lte=5000),
+                name="chk_site_radius_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.site_name} (Owner: {self.owner_id})"
+
+    def set_pin(self, raw_pin: str) -> None:
+        self.pin_hash = make_password(raw_pin)
+
+    def check_pin(self, raw_pin: str) -> bool:
+        return bool(raw_pin and self.pin_hash and check_password(raw_pin, self.pin_hash))
+
+
 class Material(models.Model):
     CATEGORY_TILES = "tiles"
     CATEGORY_CEMENT = "cement"
@@ -133,9 +182,20 @@ class Material(models.Model):
 
     STATUS_AVAILABLE = "available"
     STATUS_SOLD = "sold"
+    STATUS_UNDER_REVIEW = "under_review"
     STATUS_CHOICES = [
         (STATUS_AVAILABLE, "Available"),
         (STATUS_SOLD, "Sold"),
+        (STATUS_UNDER_REVIEW, "Under Review"),
+    ]
+
+    UPLOADER_SITE_OWNER = "site_owner"
+    UPLOADER_CONTRACTOR = "contractor"
+    UPLOADER_SITE_MANAGER = "site_manager"
+    UPLOADER_ROLE_CHOICES = [
+        (UPLOADER_SITE_OWNER, "Site / Property Owner"),
+        (UPLOADER_CONTRACTOR, "Licensed Contractor"),
+        (UPLOADER_SITE_MANAGER, "Authorized Site Manager"),
     ]
 
     seller = models.ForeignKey(
@@ -143,8 +203,29 @@ class Material(models.Model):
         on_delete=models.CASCADE,
         related_name="materials",
     )
+    site = models.ForeignKey(
+        ConstructionSite,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="materials",
+    )
+    site_name = models.CharField(max_length=160, blank=True, default="")
+    uploader_role = models.CharField(
+        max_length=24,
+        choices=UPLOADER_ROLE_CHOICES,
+        default=UPLOADER_SITE_OWNER,
+    )
+    site_pin_verified = models.BooleanField(default=False)
     name = models.CharField(max_length=160)
     category = models.CharField(max_length=24, choices=CATEGORY_CHOICES, db_index=True)
+    initial_quantity = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
     quantity = models.DecimalField(
         max_digits=10,
         decimal_places=2,
@@ -187,8 +268,30 @@ class Material(models.Model):
             ),
         ]
 
+    def save(self, *args, **kwargs):
+        if self.initial_quantity is None and self.quantity is not None:
+            self.initial_quantity = self.quantity
+        super().save(*args, **kwargs)
+
     def __str__(self):
         return f"{self.name} ({self.quantity} {self.unit})"
+
+    @property
+    def effective_initial_quantity(self):
+        return self.initial_quantity if self.initial_quantity is not None else self.quantity
+
+    @property
+    def remaining_quantity(self):
+        if self.status == self.STATUS_SOLD:
+            return Decimal("0.00")
+        return self.quantity
+
+    @property
+    def sold_quantity(self):
+        if self.status == self.STATUS_SOLD:
+            return self.effective_initial_quantity
+        diff = self.effective_initial_quantity - self.quantity
+        return max(Decimal("0.00"), diff.quantize(Decimal("0.01")))
 
     @property
     def primary_image_url(self):
@@ -233,6 +336,8 @@ class MaterialImage(models.Model):
     )
     image_url = models.URLField(max_length=500)
     position = models.PositiveSmallIntegerField(default=0)
+    sha256_hash = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    perceptual_hash = models.CharField(max_length=16, blank=True, default="", db_index=True)
 
     class Meta:
         db_table = "material_images"
@@ -287,6 +392,97 @@ class Location(models.Model):
 
 def default_cache_expiry():
     return timezone.now() + timedelta(days=getattr(settings, "DISTANCE_CACHE_DAYS", 7))
+
+
+class MaterialPurchase(models.Model):
+    """Records buyer purchase quantities against a material listing and notifies the seller."""
+
+    material = models.ForeignKey(
+        Material,
+        on_delete=models.CASCADE,
+        related_name="purchases",
+    )
+    buyer = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="material_purchases",
+    )
+    quantity_bought = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    unit_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    total_amount = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    remaining_after = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.00"))],
+    )
+    note = models.CharField(max_length=255, blank=True, default="")
+    seller_acknowledged = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = "material_purchases"
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(quantity_bought__gt=0), name="chk_purchase_qty_pos"),
+            models.CheckConstraint(condition=models.Q(remaining_after__gte=0), name="chk_purchase_rem_nonneg"),
+        ]
+
+    def __str__(self):
+        return f"Purchase({self.quantity_bought} of Material:{self.material_id} by User:{self.buyer_id})"
+
+
+class ListingReport(models.Model):
+    """User or site-owner report flagging an unauthorized or misused construction-site listing."""
+
+    REASON_UNAUTHORIZED_SITE = "unauthorized_site"
+    REASON_STOLEN_PHOTOS = "stolen_photos"
+    REASON_MISLEADING = "misleading_details"
+    REASON_FRAUD = "suspected_fraud"
+    REASON_CHOICES = [
+        (REASON_UNAUTHORIZED_SITE, "Unauthorized upload from my construction site"),
+        (REASON_STOLEN_PHOTOS, "Stolen or reused site photos"),
+        (REASON_MISLEADING, "Misleading quantity, price, or material details"),
+        (REASON_FRAUD, "Suspected fraud or impersonation"),
+    ]
+
+    material = models.ForeignKey(
+        Material,
+        on_delete=models.CASCADE,
+        related_name="reports",
+    )
+    reporter = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="material_reports",
+    )
+    reason = models.CharField(max_length=32, choices=REASON_CHOICES)
+    details = models.TextField(max_length=1000, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "listing_reports"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["material", "reporter"],
+                name="uniq_report_material_reporter",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Report({self.reason}) on Material:{self.material_id} by User:{self.reporter_id}"
 
 
 class DistanceCache(models.Model):

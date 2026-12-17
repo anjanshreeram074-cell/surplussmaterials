@@ -12,7 +12,7 @@ import { apiFetch } from "@/lib/api";
 export default function MaterialDetailPage({ params }) {
   const { id } = use(params);
   const router = useRouter();
-  const { user, loading: authLoading, config } = useAuth();
+  const { user, loading: authLoading, config, refresh } = useAuth();
 
   const [material, setMaterial] = useState(null);
   const [buyerLocation, setBuyerLocation] = useState(null);
@@ -36,6 +36,24 @@ export default function MaterialDetailPage({ params }) {
   const [calcError, setCalcError] = useState("");
   const [calcResult, setCalcResult] = useState(null);
   const [distanceDisplay, setDistanceDisplay] = useState("");
+
+  // Anti-misuse report state
+  const [alreadyReported, setAlreadyReported] = useState(false);
+  const [reportReasons, setReportReasons] = useState([]);
+  const [showReportForm, setShowReportForm] = useState(false);
+  const [reportReason, setReportReason] = useState("unauthorized_site");
+  const [reportDetails, setReportDetails] = useState("");
+  const [reportBusy, setReportBusy] = useState(false);
+  const [reportNotice, setReportNotice] = useState("");
+  const [reportError, setReportError] = useState("");
+
+  // Purchase quantity state
+  const [purchases, setPurchases] = useState([]);
+  const [buyQty, setBuyQty] = useState("");
+  const [buyNote, setBuyNote] = useState("");
+  const [buyBusy, setBuyBusy] = useState(false);
+  const [buySuccess, setBuySuccess] = useState("");
+  const [buyError, setBuyError] = useState("");
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -61,10 +79,14 @@ export default function MaterialDetailPage({ params }) {
       const mat = res.data.material;
       setMaterial(mat);
       setIsOwner(Boolean(res.data.is_owner));
+      setAlreadyReported(Boolean(res.data.already_reported));
+      setReportReasons(res.data.report_reasons || []);
+      setPurchases(res.data.purchases || []);
       setBuyerLocation(res.data.buyer_location || null);
       setVehicleDefaults(res.data.vehicle_defaults || {});
       setActiveImageUrl(mat.display_image_url || (mat.images?.[0]?.url ?? ""));
       setQtyNeeded(String(mat.quantity));
+      setBuyQty(String(mat.quantity));
 
       const defaults = res.data.vehicle_defaults || {};
       if (defaults.auto) {
@@ -176,6 +198,81 @@ export default function MaterialDetailPage({ params }) {
     setCalcState("result");
   };
 
+  const handleReportSubmit = async (e) => {
+    e.preventDefault();
+    if (!material) return;
+    setReportBusy(true);
+    setReportError("");
+    setReportNotice("");
+    const res = await apiFetch(`/api/materials/${material.id}/report/`, {
+      method: "POST",
+      body: JSON.stringify({
+        reason: reportReason,
+        details: reportDetails,
+      }),
+    });
+    setReportBusy(false);
+    if (!res.ok || !res.data?.ok) {
+      setReportError(res.data?.error || "Could not submit report.");
+      return;
+    }
+    setAlreadyReported(true);
+    setShowReportForm(false);
+    setReportNotice(res.data.message || "Report submitted.");
+    if (res.data.quarantined) {
+      setMaterial((prev) =>
+        prev
+          ? {
+              ...prev,
+              status: "under_review",
+              status_display: "Under Review",
+              is_under_review: true,
+              seller: { ...prev.seller, phone: "", whatsapp_digits: "" },
+            }
+          : prev
+      );
+    }
+  };
+
+  const handleBuyQuantity = async (e) => {
+    e.preventDefault();
+    if (!material) return;
+    setBuyError("");
+    setBuySuccess("");
+
+    const qtyNum = Number(buyQty);
+    if (!Number.isFinite(qtyNum) || qtyNum <= 0 || qtyNum > Number(material.quantity)) {
+      setBuyError(`Enter a quantity between 0.01 and ${material.quantity} ${material.unit}.`);
+      return;
+    }
+
+    setBuyBusy(true);
+    const res = await apiFetch(`/api/materials/${material.id}/buy/`, {
+      method: "POST",
+      body: JSON.stringify({
+        quantity_bought: qtyNum,
+        note: buyNote.trim(),
+      }),
+    });
+    setBuyBusy(false);
+
+    if (!res.ok || !res.data?.ok) {
+      setBuyError(res.data?.error || "Could not record purchase quantity.");
+      return;
+    }
+
+    const updatedMat = res.data.material;
+    setMaterial((prev) => (prev ? { ...prev, ...updatedMat } : updatedMat));
+    if (res.data.purchase) {
+      setPurchases((prev) => [res.data.purchase, ...prev]);
+    }
+    setBuyQty(String(updatedMat.remaining_quantity || updatedMat.quantity || ""));
+    setQtyNeeded(String(updatedMat.remaining_quantity || updatedMat.quantity || ""));
+    setBuyNote("");
+    setBuySuccess(res.data.message || "Purchase recorded and seller updated.");
+    await refresh();
+  };
+
   if (authLoading || !user) {
     return (
       <AppShell title="Material details" greeting="Inspect listing">
@@ -240,6 +337,13 @@ export default function MaterialDetailPage({ params }) {
         ) : null}
       </div>
 
+      {material.is_under_review ? (
+        <div className="alert-inline" role="alert" style={{ marginBottom: "1rem" }}>
+          This listing is currently suspended under review following a site-ownership or photo verification report.
+          Direct contact is paused until verified.
+        </div>
+      ) : null}
+
       <div className="detail-layout">
         <div className="detail-col">
           <section className="card">
@@ -287,7 +391,11 @@ export default function MaterialDetailPage({ params }) {
               <div className="spec-box">
                 <span className="spec-label">Quantity Available</span>
                 <span className="spec-value">
-                  {material.quantity} {material.unit}
+                  {material.status === "sold"
+                    ? `0 / ${material.initial_quantity || material.quantity} ${material.unit} (Sold out)`
+                    : material.sold_quantity > 0
+                    ? `${material.remaining_quantity} / ${material.initial_quantity} ${material.unit} (${material.sold_quantity} bought)`
+                    : `${material.quantity} ${material.unit}`}
                 </span>
               </div>
               <div className="spec-box">
@@ -309,6 +417,19 @@ export default function MaterialDetailPage({ params }) {
                 <span className="spec-label">Seller</span>
                 <span className="spec-value">{sellerName}</span>
               </div>
+              <div className="spec-box">
+                <span className="spec-label">Site Authority</span>
+                <span className="spec-value">
+                  {material.uploader_role_display || "Site / Property Owner"}
+                  {material.site_pin_verified ? " • Site-PIN Verified" : ""}
+                </span>
+              </div>
+              {material.site_name ? (
+                <div className="spec-box">
+                  <span className="spec-label">Construction Site</span>
+                  <span className="spec-value">{material.site_name}</span>
+                </div>
+              ) : null}
               <div className="spec-box">
                 <span className="spec-label">Posted On</span>
                 <span className="spec-value">{createdDisplay}</span>
@@ -353,6 +474,12 @@ export default function MaterialDetailPage({ params }) {
                   currency={currency}
                 />
               </div>
+              {material.location.is_approximate ? (
+                <p className="field-hint" style={{ margin: "0.65rem 0 0" }}>
+                  Approximate ~150m site zone is shown to protect construction site security. Call or WhatsApp the
+                  authorized seller for exact gate pickup details.
+                </p>
+              ) : null}
             </section>
           ) : null}
         </div>
@@ -378,19 +505,115 @@ export default function MaterialDetailPage({ params }) {
             </p>
           </section>
 
+          {!isOwner && material.status === "available" ? (
+            <section className="card" aria-labelledby="buy-qty-heading">
+              <p className="eyebrow">PURCHASE QUANTITY</p>
+              <h2 className="card-title" id="buy-qty-heading" style={{ marginBottom: "0.35rem" }}>
+                Buy leftover material
+              </h2>
+              <p className="label-muted" style={{ margin: "0 0 0.85rem" }}>
+                Available: <strong>{material.quantity}</strong> of{" "}
+                <strong>{material.initial_quantity || material.quantity} {material.unit}</strong>. Recording your
+                quantity automatically deducts stock and notifies the seller.
+              </p>
+
+              <form className="form-grid" onSubmit={handleBuyQuantity} noValidate>
+                <div className="form-row-2">
+                  <div>
+                    <label htmlFor="buy-qty-input">Quantity Bought ({material.unit})</label>
+                    <input
+                      id="buy-qty-input"
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      max={material.quantity}
+                      value={buyQty}
+                      onChange={(e) => setBuyQty(e.target.value)}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="buy-note-input">Pickup Note (optional)</label>
+                    <input
+                      id="buy-note-input"
+                      type="text"
+                      value={buyNote}
+                      onChange={(e) => setBuyNote(e.target.value)}
+                      placeholder="e.g. Pickup today 4 PM"
+                    />
+                  </div>
+                </div>
+
+                {Number(buyQty) > 0 && Number(buyQty) <= Number(material.quantity) ? (
+                  <div className="inner-block" style={{ fontSize: "13px" }}>
+                    Estimated total:{" "}
+                    <strong>
+                      {currency}
+                      {(Number(buyQty) * Number(material.unit_selling_price || 0)).toFixed(2)}
+                    </strong>{" "}
+                    &bull; Remaining for seller:{" "}
+                    <strong>
+                      {Math.max(0, Number(material.quantity) - Number(buyQty)).toFixed(2).replace(/\.00$/, "")}{" "}
+                      {material.unit}
+                    </strong>
+                  </div>
+                ) : null}
+
+                {buyError ? <p className="field-error">{buyError}</p> : null}
+                {buySuccess ? (
+                  <p style={{ margin: 0, fontSize: "13px", fontWeight: 600, color: "var(--green)" }}>
+                    {buySuccess}
+                  </p>
+                ) : null}
+
+                <button type="submit" className="btn btn-primary btn-block" disabled={buyBusy}>
+                  {buyBusy ? "Updating stock..." : "Confirm Bought Quantity"}
+                </button>
+              </form>
+            </section>
+          ) : null}
+
+          {purchases.length > 0 ? (
+            <section className="card">
+              <p className="eyebrow">{isOwner ? "SELLER STOCK UPDATES" : "YOUR PURCHASES"}</p>
+              <h2 className="card-title" style={{ marginBottom: "0.75rem" }}>
+                {isOwner ? "Quantity bought by buyers" : "Your recorded quantity"}
+              </h2>
+              <div style={{ display: "grid", gap: "0.55rem" }}>
+                {purchases.map((p) => (
+                  <div key={p.id} className="inner-block" style={{ fontSize: "13px" }}>
+                    <div style={{ fontWeight: 600 }}>
+                      {p.buyer_name} bought {p.quantity_bought} / {p.initial_quantity} {p.unit} ({currency}
+                      {p.total_amount})
+                    </div>
+                    <div className="label-muted" style={{ fontSize: "12px", marginTop: "0.15rem" }}>
+                      Remaining after purchase: {p.remaining_after} {p.unit}
+                      {p.buyer_phone ? ` • Phone: ${p.buyer_phone}` : ""}
+                      {p.note ? ` • Note: ${p.note}` : ""}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          ) : null}
+
           <section className="card">
             <p className="eyebrow">DIRECT SELLER CONTACT</p>
             <h2 className="card-title" style={{ marginBottom: "0.35rem" }}>
               {sellerName}
             </h2>
-            {material.status === "sold" ? (
+            {material.is_under_review ? (
+              <p className="label-muted" style={{ margin: 0 }}>
+                Contact is paused while this listing undergoes site-ownership verification.
+              </p>
+            ) : material.status === "sold" ? (
               <p className="label-muted" style={{ margin: 0 }}>
                 This listing has been marked as sold. Contact links are closed.
               </p>
             ) : (
               <>
                 <p className="label-muted" style={{ margin: "0 0 1rem" }}>
-                  Inspect the material on site before confirming pickup.
+                  Inspect the material on site and verify seller authorization before confirming pickup.
                 </p>
                 <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
                   {sellerPhone ? (
@@ -411,6 +634,70 @@ export default function MaterialDetailPage({ params }) {
                 </div>
               </>
             )}
+
+            {!isOwner ? (
+              <div style={{ marginTop: "1rem", paddingTop: "0.9rem", borderTop: "1px solid var(--line)" }}>
+                {reportNotice ? (
+                  <p style={{ margin: 0, fontSize: "13px", fontWeight: 600, color: "var(--green)" }}>{reportNotice}</p>
+                ) : alreadyReported ? (
+                  <p className="label-muted" style={{ margin: 0, fontSize: "12px" }}>
+                    You reported this listing for review.
+                  </p>
+                ) : !showReportForm ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setShowReportForm(true)}
+                  >
+                    Report Unauthorized Site Upload / Stolen Photos
+                  </button>
+                ) : (
+                  <form className="form-grid" onSubmit={handleReportSubmit}>
+                    <label htmlFor="report-reason">Report Reason</label>
+                    <select
+                      id="report-reason"
+                      value={reportReason}
+                      onChange={(e) => setReportReason(e.target.value)}
+                    >
+                      {(reportReasons.length
+                        ? reportReasons
+                        : [
+                            { value: "unauthorized_site", label: "Unauthorized upload from my construction site" },
+                            { value: "stolen_photos", label: "Stolen or reused site photos" },
+                            { value: "misleading_details", label: "Misleading quantity, price, or material details" },
+                            { value: "suspected_fraud", label: "Suspected fraud or impersonation" },
+                          ]
+                      ).map((r) => (
+                        <option key={r.value} value={r.value}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                    <label htmlFor="report-details">Details (optional)</label>
+                    <textarea
+                      id="report-details"
+                      rows={2}
+                      value={reportDetails}
+                      onChange={(e) => setReportDetails(e.target.value)}
+                      placeholder="Describe the construction site or photo ownership issue..."
+                    />
+                    {reportError ? <p className="field-error">{reportError}</p> : null}
+                    <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+                      <button type="submit" className="btn btn-danger btn-sm" disabled={reportBusy}>
+                        {reportBusy ? "Submitting..." : "Submit Report"}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => setShowReportForm(false)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            ) : null}
           </section>
 
           <section className="card" aria-labelledby="calc-heading">

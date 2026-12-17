@@ -26,6 +26,12 @@ const CATEGORIES = [
 
 const CONDITIONS = ["Unused", "Opened", "Used"];
 
+const UPLOADER_ROLES = [
+  ["site_owner", "Site / Property Owner"],
+  ["contractor", "Licensed Contractor"],
+  ["site_manager", "Authorized Site Manager"],
+];
+
 export default function SellPage() {
   const router = useRouter();
   const { user, loading: authLoading, config, refresh } = useAuth();
@@ -41,7 +47,12 @@ export default function SellPage() {
   const [address, setAddress] = useState("");
   const [lat, setLat] = useState("");
   const [lng, setLng] = useState("");
+  const [siteName, setSiteName] = useState("");
+  const [uploaderRole, setUploaderRole] = useState("site_owner");
+  const [siteAuthorizationPin, setSiteAuthorizationPin] = useState("");
+  const [siteProtection, setSiteProtection] = useState(null);
   const [confirmActualPhotos, setConfirmActualPhotos] = useState(false);
+  const [confirmSiteAuthorization, setConfirmSiteAuthorization] = useState(false);
 
   const [selectedFiles, setSelectedFiles] = useState([]);
   const [imageError, setImageError] = useState("");
@@ -65,6 +76,27 @@ export default function SellPage() {
       }
     }
   }, [config, lat, lng, address]);
+
+  useEffect(() => {
+    if (!user) return;
+    const latNum = Number(lat);
+    const lngNum = Number(lng);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || lat === "" || lng === "") {
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      apiFetch(`/api/sites/check/?lat=${encodeURIComponent(latNum)}&lng=${encodeURIComponent(lngNum)}`).then((res) => {
+        if (active && res.ok && res.data?.ok) {
+          setSiteProtection(res.data);
+        }
+      });
+    }, 300);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [user, lat, lng]);
 
   const filePreviews = useMemo(() => {
     return selectedFiles.map((file) => ({
@@ -156,6 +188,13 @@ export default function SellPage() {
     if (!confirmActualPhotos) {
       errs.confirm_actual_photos = "Please verify and confirm that the photos show the actual material you are selling.";
     }
+    if (!confirmSiteAuthorization) {
+      errs.confirm_site_authorization =
+        "Please confirm you own or have explicit site-owner authorization to sell these construction site materials.";
+    }
+    if (siteProtection?.requires_pin && !siteAuthorizationPin.trim()) {
+      errs.site_authorization_pin = `This pin falls inside "${siteProtection.site_name}". Enter the owner's Site Authorization PIN.`;
+    }
     const latNum = Number(lat);
     const lngNum = Number(lng);
     if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
@@ -181,7 +220,13 @@ export default function SellPage() {
     fd.append("lat", String(latNum));
     fd.append("lng", String(lngNum));
     fd.append("address", address.trim() || `${latNum.toFixed(4)}, ${lngNum.toFixed(4)}`);
+    fd.append("site_name", siteName.trim());
+    fd.append("uploader_role", uploaderRole);
+    if (siteAuthorizationPin.trim()) {
+      fd.append("site_authorization_pin", siteAuthorizationPin.trim());
+    }
     fd.append("confirm_actual_photos", "on");
+    fd.append("confirm_site_authorization", "on");
     preparedFiles.forEach((f) => fd.append("images", f));
 
     const res = await apiFetch("/api/materials/", { method: "POST", body: fd });
@@ -212,6 +257,30 @@ export default function SellPage() {
     return (
       <AppShell title="Sell leftover materials" greeting="Post surplus">
         <div className="state-box">Checking authentication...</div>
+      </AppShell>
+    );
+  }
+
+  if (!user.is_seller) {
+    return (
+      <AppShell title="Seller account required" greeting="Site anti-misuse protection">
+        <div className="state-box">
+          <h2 className="card-title" style={{ marginBottom: "0.4rem" }}>
+            Only verified Seller accounts can publish site materials
+          </h2>
+          <p className="label-muted" style={{ margin: "0 auto 1rem", maxWidth: "460px" }}>
+            To prevent unauthorized third-party uploads from construction sites, switch your account role to Seller
+            and confirm site ownership before listing materials.
+          </p>
+          <div style={{ display: "flex", gap: "0.6rem", justifyContent: "center", flexWrap: "wrap" }}>
+            <Link href="/choose-role" className="btn btn-primary btn-sm">
+              Switch to Seller Role
+            </Link>
+            <Link href="/browse" className="btn btn-secondary btn-sm">
+              Back to Browse
+            </Link>
+          </div>
+        </div>
       </AppShell>
     );
   }
@@ -441,11 +510,43 @@ export default function SellPage() {
 
           <section className="card">
             <p className="eyebrow">STEP 3</p>
-            <h2 className="card-title" style={{ marginBottom: "1rem" }}>
-              Pickup location
+            <h2 className="card-title" style={{ marginBottom: "0.4rem" }}>
+              Construction site pickup &amp; authorization
             </h2>
+            <p className="field-hint" style={{ margin: "0 0 1rem" }}>
+              Site pins are shielded to an approximate neighborhood zone in public search. Protect your site with a PIN
+              in <Link href="/my-listings">My Listings</Link> to block unauthorized third-party uploads.
+            </p>
 
             <div className="form-grid">
+              <div className="form-row-2">
+                <div>
+                  <label htmlFor="sell-site-name">Construction Site / Project Name</label>
+                  <input
+                    id="sell-site-name"
+                    type="text"
+                    value={siteName}
+                    onChange={(e) => setSiteName(e.target.value)}
+                    placeholder="e.g. Prestige Lakeside Phase 2 (Block B)"
+                  />
+                  {fieldErrors.site_name ? <p className="field-error">{fieldErrors.site_name}</p> : null}
+                </div>
+                <div>
+                  <label htmlFor="sell-uploader-role">Your Role on Site</label>
+                  <select
+                    id="sell-uploader-role"
+                    value={uploaderRole}
+                    onChange={(e) => setUploaderRole(e.target.value)}
+                  >
+                    {UPLOADER_ROLES.map(([val, label]) => (
+                      <option key={val} value={val}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <div>
                 <label htmlFor="sell-address">Address / Area</label>
                 <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
@@ -501,6 +602,55 @@ export default function SellPage() {
                   />
                 </div>
               </div>
+
+              {siteProtection?.protected ? (
+                <div
+                  className="inner-block"
+                  style={{
+                    border: siteProtection.requires_pin ? "1px solid var(--rust)" : "1px solid var(--green)",
+                    background: siteProtection.requires_pin ? "#fdf1ed" : "#eef6ef",
+                  }}
+                >
+                  {siteProtection.is_owner ? (
+                    <p style={{ margin: 0, fontSize: "13px", fontWeight: 600, color: "var(--green)" }}>
+                      Protected construction site matched: &ldquo;{siteProtection.site_name}&rdquo; (Owner verified)
+                    </p>
+                  ) : (
+                    <>
+                      <p style={{ margin: "0 0 0.5rem", fontSize: "13px", fontWeight: 600, color: "var(--rust)" }}>
+                        Protected construction site detected: &ldquo;{siteProtection.site_name}&rdquo;
+                      </p>
+                      <label htmlFor="sell-site-pin">Site Authorization PIN (from site owner)</label>
+                      <input
+                        id="sell-site-pin"
+                        type="password"
+                        value={siteAuthorizationPin}
+                        onChange={(e) => setSiteAuthorizationPin(e.target.value)}
+                        placeholder="Enter 4+ character Site Authorization PIN"
+                      />
+                      {fieldErrors.site_authorization_pin ? (
+                        <p className="field-error">{fieldErrors.site_authorization_pin}</p>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              ) : null}
+
+              <div className="checkbox-row">
+                <input
+                  id="sell-confirm-auth"
+                  type="checkbox"
+                  checked={confirmSiteAuthorization}
+                  onChange={(e) => setConfirmSiteAuthorization(e.target.checked)}
+                />
+                <label htmlFor="sell-confirm-auth">
+                  I confirm I own these materials or have explicit authorization from the construction site owner /
+                  contractor to list and release them.
+                </label>
+              </div>
+              {fieldErrors.confirm_site_authorization ? (
+                <p className="field-error">{fieldErrors.confirm_site_authorization}</p>
+              ) : null}
             </div>
           </section>
 

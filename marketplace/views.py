@@ -36,6 +36,7 @@ from .services.calculator import VEHICLE_DEFAULTS, calculate_estimate
 from .services.cloudinary_service import upload_material_image, validate_uploaded_images
 from .services.distance import get_road_distance, haversine_km
 from .services.search import resolve_buyer_location, search_materials
+from .services.site_security import check_duplicate_third_party_images, verify_site_upload_authorization
 
 CATEGORY_META = [
     {"slug": Material.CATEGORY_TILES, "label": "Tiles & Stone", "subtitle": "Vitrified, ceramic, marble slabs", "color": "#b5472f"},
@@ -378,6 +379,9 @@ def sell_view(request):
     image_errors = []
 
     if request.method == "POST":
+        if not request.user.is_seller:
+            messages.error(request, "Only Seller accounts can publish construction site materials.")
+            return redirect("choose_role")
         if hit_rate_limit("sell_write", f"user:{request.user.id}", limit=20, window_seconds=600):
             security_logger.warning("Sell write rate limit exceeded user=%s ip=%s", request.user.id, get_client_ip(request))
             image_errors = ["Too many listing submissions. Please wait a few minutes."]
@@ -388,51 +392,74 @@ def sell_view(request):
                 status=429,
             )
         files = request.FILES.getlist("images")
+        image_fingerprints = []
         try:
             valid_files = validate_uploaded_images(
                 files,
                 existing_count=0,
                 expected_category=request.POST.get("category"),
             )
+            image_fingerprints = check_duplicate_third_party_images(valid_files, user=request.user)
         except ValidationError as exc:
             valid_files = []
             image_errors = list(exc.messages)
 
         if form.is_valid() and not image_errors:
             try:
-                uploaded_urls = [upload_material_image(f) for f in valid_files]
-            except Exception as exc:
-                image_errors.append(str(exc))
-            else:
-                with transaction.atomic():
-                    material = form.save(commit=False)
-                    material.seller = request.user
-                    material.save()
-
-                    for idx, url in enumerate(uploaded_urls):
-                        MaterialImage.objects.create(
-                            material=material,
-                            image_url=url,
-                            position=idx,
-                        )
-
-                    Location.objects.update_or_create(
-                        owner_type=Location.OWNER_MATERIAL,
-                        owner_id=material.id,
-                        defaults={
-                            "lat": form.cleaned_data["lat"],
-                            "lng": form.cleaned_data["lng"],
-                            "address": form.cleaned_data.get("address", "").strip(),
-                        },
-                    )
-                security_logger.info(
-                    "Material created id=%s seller=%s ip=%s",
-                    material.id,
-                    request.user.id,
-                    get_client_ip(request),
+                matched_site, pin_verified = verify_site_upload_authorization(
+                    user=request.user,
+                    lat=float(form.cleaned_data["lat"]),
+                    lng=float(form.cleaned_data["lng"]),
+                    site_pin=form.cleaned_data.get("site_authorization_pin", ""),
                 )
-                messages.success(request, "Material listing published.")
-                return redirect("detail", pk=material.id)
+            except ValidationError as exc:
+                image_errors.extend(exc.messages)
+            else:
+                watermark_label = f"BuildBack • Seller #{request.user.id}"
+                try:
+                    uploaded_urls = [
+                        upload_material_image(f, watermark_text=watermark_label)
+                        for f in valid_files
+                    ]
+                except Exception as exc:
+                    image_errors.append(str(exc))
+                else:
+                    with transaction.atomic():
+                        material = form.save(commit=False)
+                        material.seller = request.user
+                        material.site = matched_site
+                        material.site_pin_verified = pin_verified
+                        if matched_site and not material.site_name:
+                            material.site_name = matched_site.site_name
+                        material.save()
+
+                        for idx, url in enumerate(uploaded_urls):
+                            sha_hex, dhash_hex = image_fingerprints[idx]
+                            MaterialImage.objects.create(
+                                material=material,
+                                image_url=url,
+                                position=idx,
+                                sha256_hash=sha_hex,
+                                perceptual_hash=dhash_hex,
+                            )
+
+                        Location.objects.update_or_create(
+                            owner_type=Location.OWNER_MATERIAL,
+                            owner_id=material.id,
+                            defaults={
+                                "lat": form.cleaned_data["lat"],
+                                "lng": form.cleaned_data["lng"],
+                                "address": form.cleaned_data.get("address", "").strip(),
+                            },
+                        )
+                    security_logger.info(
+                        "Material created id=%s seller=%s ip=%s",
+                        material.id,
+                        request.user.id,
+                        get_client_ip(request),
+                    )
+                    messages.success(request, "Material listing published.")
+                    return redirect("detail", pk=material.id)
 
     return render(
         request,
@@ -461,6 +488,9 @@ def edit_material_view(request, pk):
     form = MaterialForm(request.POST or None, instance=material, initial=initial)
 
     if request.method == "POST":
+        if not request.user.is_seller:
+            messages.error(request, "Only Seller accounts can edit listings.")
+            return redirect("choose_role")
         if hit_rate_limit("sell_write", f"user:{request.user.id}", limit=20, window_seconds=600):
             security_logger.warning("Edit write rate limit exceeded user=%s ip=%s", request.user.id, get_client_ip(request))
             image_errors = ["Too many listing updates. Please wait a few minutes."]
@@ -483,6 +513,7 @@ def edit_material_view(request, pk):
         }
         kept_images = [img for img in existing_images if img.id in keep_ids]
         new_files = request.FILES.getlist("images")
+        image_fingerprints = []
 
         try:
             valid_files = validate_uploaded_images(
@@ -490,47 +521,76 @@ def edit_material_view(request, pk):
                 existing_count=len(kept_images),
                 expected_category=request.POST.get("category") or material.category,
             )
+            image_fingerprints = check_duplicate_third_party_images(
+                valid_files,
+                user=request.user,
+                exclude_material_id=material.id,
+            )
         except ValidationError as exc:
             valid_files = []
             image_errors = list(exc.messages)
 
         if form.is_valid() and not image_errors:
             try:
-                new_urls = [upload_material_image(f) for f in valid_files]
-            except Exception as exc:
-                image_errors.append(str(exc))
-            else:
-                with transaction.atomic():
-                    material = form.save()
-                    material.images.exclude(id__in=[img.id for img in kept_images]).delete()
-                    for idx, img in enumerate(kept_images):
-                        if img.position != idx:
-                            img.position = idx
-                            img.save(update_fields=["position"])
-                    offset = len(kept_images)
-                    for idx, url in enumerate(new_urls):
-                        MaterialImage.objects.create(
-                            material=material,
-                            image_url=url,
-                            position=offset + idx,
-                        )
-                    Location.objects.update_or_create(
-                        owner_type=Location.OWNER_MATERIAL,
-                        owner_id=material.id,
-                        defaults={
-                            "lat": form.cleaned_data["lat"],
-                            "lng": form.cleaned_data["lng"],
-                            "address": form.cleaned_data.get("address", "").strip(),
-                        },
-                    )
-                security_logger.info(
-                    "Material updated id=%s seller=%s ip=%s",
-                    material.id,
-                    request.user.id,
-                    get_client_ip(request),
+                matched_site, pin_verified = verify_site_upload_authorization(
+                    user=request.user,
+                    lat=float(form.cleaned_data["lat"]),
+                    lng=float(form.cleaned_data["lng"]),
+                    site_pin=form.cleaned_data.get("site_authorization_pin", ""),
                 )
-                messages.success(request, "Listing updated.")
-                return redirect("my_listings")
+            except ValidationError as exc:
+                image_errors.extend(exc.messages)
+            else:
+                watermark_label = f"BuildBack • Seller #{request.user.id}"
+                try:
+                    new_urls = [
+                        upload_material_image(f, watermark_text=watermark_label)
+                        for f in valid_files
+                    ]
+                except Exception as exc:
+                    image_errors.append(str(exc))
+                else:
+                    sold_so_far = material.sold_quantity
+                    with transaction.atomic():
+                        material = form.save(commit=False)
+                        material.initial_quantity = sold_so_far + material.quantity
+                        material.site = matched_site
+                        material.site_pin_verified = pin_verified or material.site_pin_verified
+                        if matched_site and not material.site_name:
+                            material.site_name = matched_site.site_name
+                        material.save()
+                        material.images.exclude(id__in=[img.id for img in kept_images]).delete()
+                        for idx, img in enumerate(kept_images):
+                            if img.position != idx:
+                                img.position = idx
+                                img.save(update_fields=["position"])
+                        offset = len(kept_images)
+                        for idx, url in enumerate(new_urls):
+                            sha_hex, dhash_hex = image_fingerprints[idx]
+                            MaterialImage.objects.create(
+                                material=material,
+                                image_url=url,
+                                position=offset + idx,
+                                sha256_hash=sha_hex,
+                                perceptual_hash=dhash_hex,
+                            )
+                        Location.objects.update_or_create(
+                            owner_type=Location.OWNER_MATERIAL,
+                            owner_id=material.id,
+                            defaults={
+                                "lat": form.cleaned_data["lat"],
+                                "lng": form.cleaned_data["lng"],
+                                "address": form.cleaned_data.get("address", "").strip(),
+                            },
+                        )
+                    security_logger.info(
+                        "Material updated id=%s seller=%s ip=%s",
+                        material.id,
+                        request.user.id,
+                        get_client_ip(request),
+                    )
+                    messages.success(request, "Listing updated.")
+                    return redirect("my_listings")
 
     return render(
         request,

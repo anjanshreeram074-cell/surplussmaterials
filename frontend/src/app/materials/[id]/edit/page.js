@@ -26,6 +26,12 @@ const CATEGORIES = [
 
 const CONDITIONS = ["Unused", "Opened", "Used"];
 
+const UPLOADER_ROLES = [
+  ["site_owner", "Site / Property Owner"],
+  ["contractor", "Licensed Contractor"],
+  ["site_manager", "Authorized Site Manager"],
+];
+
 export default function EditMaterialPage({ params }) {
   const { id } = use(params);
   const router = useRouter();
@@ -45,7 +51,12 @@ export default function EditMaterialPage({ params }) {
   const [address, setAddress] = useState("");
   const [lat, setLat] = useState("");
   const [lng, setLng] = useState("");
+  const [siteName, setSiteName] = useState("");
+  const [uploaderRole, setUploaderRole] = useState("site_owner");
+  const [siteAuthorizationPin, setSiteAuthorizationPin] = useState("");
+  const [siteProtection, setSiteProtection] = useState(null);
   const [confirmActualPhotos, setConfirmActualPhotos] = useState(false);
+  const [confirmSiteAuthorization, setConfirmSiteAuthorization] = useState(true);
 
   const [existingImages, setExistingImages] = useState([]);
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -86,6 +97,8 @@ export default function EditMaterialPage({ params }) {
       setUnit(m.unit || "units");
       setOriginalPrice(String(m.original_price || ""));
       setSellingPrice(String(m.selling_price || ""));
+      setSiteName(m.site_name || "");
+      setUploaderRole(m.uploader_role || "site_owner");
       setExistingImages(m.images || []);
       if (m.location) {
         setLat(String(m.location.lat));
@@ -97,6 +110,27 @@ export default function EditMaterialPage({ params }) {
       active = false;
     };
   }, [user, id, router]);
+
+  useEffect(() => {
+    if (!user) return;
+    const latNum = Number(lat);
+    const lngNum = Number(lng);
+    if (!Number.isFinite(latNum) || !Number.isFinite(lngNum) || lat === "" || lng === "") {
+      return;
+    }
+    let active = true;
+    const timer = setTimeout(() => {
+      apiFetch(`/api/sites/check/?lat=${encodeURIComponent(latNum)}&lng=${encodeURIComponent(lngNum)}`).then((res) => {
+        if (active && res.ok && res.data?.ok) {
+          setSiteProtection(res.data);
+        }
+      });
+    }, 300);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [user, lat, lng]);
 
   const filePreviews = useMemo(() => {
     return selectedFiles.map((file) => ({
@@ -179,6 +213,13 @@ export default function EditMaterialPage({ params }) {
     if (!confirmActualPhotos) {
       errs.confirm_actual_photos = "Please verify and confirm that the photos show the actual material you are selling.";
     }
+    if (!confirmSiteAuthorization) {
+      errs.confirm_site_authorization =
+        "Please confirm you own or have explicit site-owner authorization to sell these construction site materials.";
+    }
+    if (siteProtection?.requires_pin && !siteAuthorizationPin.trim()) {
+      errs.site_authorization_pin = `This pin falls inside "${siteProtection.site_name}". Enter the owner's Site Authorization PIN.`;
+    }
     const latNum = Number(lat);
     const lngNum = Number(lng);
     if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
@@ -204,7 +245,13 @@ export default function EditMaterialPage({ params }) {
     fd.append("lat", String(latNum));
     fd.append("lng", String(lngNum));
     fd.append("address", address.trim() || `${latNum.toFixed(4)}, ${lngNum.toFixed(4)}`);
+    fd.append("site_name", siteName.trim());
+    fd.append("uploader_role", uploaderRole);
+    if (siteAuthorizationPin.trim()) {
+      fd.append("site_authorization_pin", siteAuthorizationPin.trim());
+    }
     fd.append("confirm_actual_photos", "on");
+    fd.append("confirm_site_authorization", "on");
     existingImages.forEach((img) => fd.append("keep_image_ids", String(img.id)));
     preparedFiles.forEach((f) => fd.append("images", f));
 
@@ -496,6 +543,33 @@ export default function EditMaterialPage({ params }) {
             </h2>
 
             <div className="form-grid">
+              <div className="form-row-2">
+                <div>
+                  <label htmlFor="edit-site-name">Construction Site / Project Name</label>
+                  <input
+                    id="edit-site-name"
+                    type="text"
+                    value={siteName}
+                    onChange={(e) => setSiteName(e.target.value)}
+                    placeholder="e.g. Prestige Lakeside Phase 2 (Block B)"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-uploader-role">Your Role on Site</label>
+                  <select
+                    id="edit-uploader-role"
+                    value={uploaderRole}
+                    onChange={(e) => setUploaderRole(e.target.value)}
+                  >
+                    {UPLOADER_ROLES.map(([val, label]) => (
+                      <option key={val} value={val}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
               <div>
                 <label htmlFor="edit-address">Address / Area</label>
                 <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
@@ -550,6 +624,55 @@ export default function EditMaterialPage({ params }) {
                   />
                 </div>
               </div>
+
+              {siteProtection?.protected ? (
+                <div
+                  className="inner-block"
+                  style={{
+                    border: siteProtection.requires_pin ? "1px solid var(--rust)" : "1px solid var(--green)",
+                    background: siteProtection.requires_pin ? "#fdf1ed" : "#eef6ef",
+                  }}
+                >
+                  {siteProtection.is_owner ? (
+                    <p style={{ margin: 0, fontSize: "13px", fontWeight: 600, color: "var(--green)" }}>
+                      Protected construction site matched: &ldquo;{siteProtection.site_name}&rdquo; (Owner verified)
+                    </p>
+                  ) : (
+                    <>
+                      <p style={{ margin: "0 0 0.5rem", fontSize: "13px", fontWeight: 600, color: "var(--rust)" }}>
+                        Protected construction site detected: &ldquo;{siteProtection.site_name}&rdquo;
+                      </p>
+                      <label htmlFor="edit-site-pin">Site Authorization PIN (from site owner)</label>
+                      <input
+                        id="edit-site-pin"
+                        type="password"
+                        value={siteAuthorizationPin}
+                        onChange={(e) => setSiteAuthorizationPin(e.target.value)}
+                        placeholder="Enter 4+ character Site Authorization PIN"
+                      />
+                      {fieldErrors.site_authorization_pin ? (
+                        <p className="field-error">{fieldErrors.site_authorization_pin}</p>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+              ) : null}
+
+              <div className="checkbox-row">
+                <input
+                  id="edit-confirm-auth"
+                  type="checkbox"
+                  checked={confirmSiteAuthorization}
+                  onChange={(e) => setConfirmSiteAuthorization(e.target.checked)}
+                />
+                <label htmlFor="edit-confirm-auth">
+                  I confirm I own these materials or have explicit authorization from the construction site owner /
+                  contractor to list and release them.
+                </label>
+              </div>
+              {fieldErrors.confirm_site_authorization ? (
+                <p className="field-error">{fieldErrors.confirm_site_authorization}</p>
+              ) : null}
             </div>
           </section>
 

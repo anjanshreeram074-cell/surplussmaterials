@@ -147,6 +147,7 @@ class NextJsApiTests(TestCase):
                     "lng": "77.594600",
                     "address": "MG Road, Bengaluru",
                     "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
                     "images": [make_png_upload("steel_rods.png")],
                 },
             )
@@ -235,6 +236,7 @@ class NextJsApiTests(TestCase):
                 "lng": "77.5946",
                 "address": "Bengaluru",
                 "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
                 "images": make_png_upload("cement_bag.png"),
             },
         )
@@ -288,3 +290,318 @@ class NextJsApiTests(TestCase):
         )
         self.assertEqual(resp.status_code, 400)
         self.assertFalse(resp.json()["ok"])
+
+    def test_buyer_cannot_publish_site_materials(self):
+        self.client.force_login(self.buyer)
+        resp = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Unauthorized Site Steel",
+                "category": Material.CATEGORY_STEEL,
+                "quantity": "50",
+                "unit": "kg",
+                "original_price": "5000",
+                "selling_price": "2500",
+                "condition": Material.CONDITION_UNUSED,
+                "lat": "12.971600",
+                "lng": "77.594600",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("steel_rods.png")],
+            },
+        )
+        self.assertEqual(resp.status_code, 403)
+
+    def test_protected_site_blocks_third_party_without_pin_and_allows_with_pin(self):
+        self.client.force_login(self.seller)
+        site_resp = self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "Skyline Tower Site",
+                    "address": "Koramangala, Bengaluru",
+                    "lat": 12.9352,
+                    "lng": 77.6245,
+                    "radius_meters": 400,
+                    "site_pin": "SITE8899",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(site_resp.status_code, 201)
+
+        third_party = User.objects.create_user(
+            email="thirdparty@buildback.test",
+            name="Third Party",
+            phone="+91 9876543288",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+        )
+        self.client.force_login(third_party)
+
+        # Inside protected site without PIN -> 403 blocked
+        blocked = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Site Cement Bags",
+                "category": Material.CATEGORY_CEMENT,
+                "quantity": "20",
+                "unit": "bags",
+                "original_price": "8000",
+                "selling_price": "4000",
+                "condition": Material.CONDITION_UNUSED,
+                "lat": "12.935300",
+                "lng": "77.624600",
+                "address": "Koramangala",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("cement_bags.png")],
+            },
+        )
+        self.assertEqual(blocked.status_code, 403)
+        self.assertIn("Skyline Tower Site", blocked.json()["error"])
+
+        # With valid Site Authorization PIN -> 201 allowed & site_pin_verified=True
+        with patch(
+            "marketplace.api_views.upload_material_image",
+            return_value="https://res.cloudinary.com/demo/image/upload/site-cement.jpg",
+        ):
+            allowed = self.client.post(
+                reverse("api_materials"),
+                data={
+                    "name": "Site Cement Bags",
+                    "category": Material.CATEGORY_CEMENT,
+                    "quantity": "20",
+                    "unit": "bags",
+                    "original_price": "8000",
+                    "selling_price": "4000",
+                    "condition": Material.CONDITION_UNUSED,
+                    "lat": "12.935300",
+                    "lng": "77.624600",
+                    "address": "Koramangala",
+                    "site_authorization_pin": "SITE8899",
+                    "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
+                    "images": [make_png_upload("cement_bags.png")],
+                },
+            )
+        self.assertEqual(allowed.status_code, 201)
+        self.assertTrue(allowed.json()["material"]["site_pin_verified"])
+
+    def test_duplicate_third_party_photo_is_rejected_and_browse_shields_coords(self):
+        # Create a textured 64x64 image so perceptual dHash & SHA-256 both track it.
+        def textured_upload(name="site_tiles.png"):
+            img = Image.new("RGB", (64, 64))
+            for y in range(64):
+                for x in range(64):
+                    img.putpixel((x, y), ((x * 4) % 255, (y * 4) % 255, ((x + y) * 2) % 255))
+            buf = io.BytesIO()
+            img.save(buf, format="PNG")
+            buf.seek(0)
+            return SimpleUploadedFile(name, buf.read(), content_type="image/png")
+
+        self.client.force_login(self.seller)
+        with patch(
+            "marketplace.api_views.upload_material_image",
+            return_value="https://res.cloudinary.com/demo/image/upload/original-site.jpg",
+        ):
+            first = self.client.post(
+                reverse("api_materials"),
+                data={
+                    "name": "Authentic Site Tiles",
+                    "category": Material.CATEGORY_TILES,
+                    "quantity": "30",
+                    "unit": "sq.ft",
+                    "original_price": "6000",
+                    "selling_price": "3000",
+                    "condition": Material.CONDITION_UNUSED,
+                    "lat": "12.971600",
+                    "lng": "77.594600",
+                    "address": "Indiranagar",
+                    "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
+                    "images": [textured_upload("site_tiles.png")],
+                },
+            )
+        self.assertEqual(first.status_code, 201)
+
+        # Browse results should return obfuscated/approximate coordinates, not exact site pin.
+        browse = self.client.get(reverse("api_materials"))
+        self.assertEqual(browse.status_code, 200)
+        matched = [r for r in browse.json()["results"] if r["name"] == "Authentic Site Tiles"][0]
+        self.assertTrue(matched["location"]["is_approximate"])
+        self.assertNotEqual(matched["location"]["lat"], 12.9716)
+
+        # Another seller uploading the exact same photo is blocked.
+        copycat = User.objects.create_user(
+            email="copycat@buildback.test",
+            name="Copycat",
+            phone="+91 9876543277",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+        )
+        self.client.force_login(copycat)
+        dup_resp = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Copied Site Tiles",
+                "category": Material.CATEGORY_TILES,
+                "quantity": "30",
+                "unit": "sq.ft",
+                "original_price": "6000",
+                "selling_price": "3000",
+                "condition": Material.CONDITION_UNUSED,
+                "lat": "12.975000",
+                "lng": "77.598000",
+                "address": "Indiranagar",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [textured_upload("copied_tiles.png")],
+            },
+        )
+        self.assertEqual(dup_resp.status_code, 400)
+        self.assertIn("another seller", dup_resp.json()["error"].lower())
+
+    def test_site_owner_report_auto_quarantines_unauthorized_listing(self):
+        # Register a protected site owned by self.seller near self.mat (12.9784, 77.6408)
+        self.client.force_login(self.seller)
+        self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "Indiranagar Construction Site",
+                    "lat": 12.9784,
+                    "lng": 77.6408,
+                    "radius_meters": 300,
+                    "site_pin": "OWNER99",
+                }
+            ),
+            content_type="application/json",
+        )
+
+        # Another seller created a listing just outside or before site lock was added
+        rogue = User.objects.create_user(
+            email="rogue@buildback.test",
+            name="Rogue Uploader",
+            phone="+91 9876543266",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+        )
+        rogue_mat = Material.objects.create(
+            seller=rogue,
+            name="Suspicious Site Bricks",
+            category=Material.CATEGORY_BRICKS,
+            quantity=Decimal("500.00"),
+            unit="pieces",
+            original_price=Decimal("5000.00"),
+            selling_price=Decimal("2000.00"),
+            condition=Material.CONDITION_UNUSED,
+        )
+        Location.objects.create(
+            owner_type=Location.OWNER_MATERIAL,
+            owner_id=rogue_mat.id,
+            lat=Decimal("12.978500"),
+            lng=Decimal("77.640900"),
+            address="Indiranagar",
+        )
+
+        report_resp = self.client.post(
+            reverse("api_material_report", args=[rogue_mat.id]),
+            data=json.dumps(
+                {
+                    "reason": "unauthorized_site",
+                    "details": "Worker uploaded our site bricks without permission.",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(report_resp.status_code, 201)
+        self.assertTrue(report_resp.json()["quarantined"])
+        rogue_mat.refresh_from_db()
+        self.assertEqual(rogue_mat.status, Material.STATUS_UNDER_REVIEW)
+
+        # Contact info is hidden while under review
+        detail_resp = self.client.get(reverse("api_material_detail", args=[rogue_mat.id]))
+        self.assertEqual(detail_resp.status_code, 200)
+        self.assertEqual(detail_resp.json()["material"]["seller"]["phone"], "")
+
+    def test_buyer_partial_quantity_purchase_updates_seller_and_remaining_stock(self):
+        ten_mat = Material.objects.create(
+            seller=self.seller,
+            name="UltraTech Cement Bags",
+            category=Material.CATEGORY_CEMENT,
+            quantity=Decimal("10.00"),
+            unit="bags",
+            original_price=Decimal("4000.00"),
+            selling_price=Decimal("2500.00"),
+            condition=Material.CONDITION_UNUSED,
+        )
+        Location.objects.create(
+            owner_type=Location.OWNER_MATERIAL,
+            owner_id=ten_mat.id,
+            lat=Decimal("12.971600"),
+            lng=Decimal("77.594600"),
+            address="MG Road, Bengaluru",
+        )
+
+        # Seller cannot buy their own listing
+        self.client.force_login(self.seller)
+        self_buy = self.client.post(
+            reverse("api_material_buy", args=[ten_mat.id]),
+            data=json.dumps({"quantity_bought": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(self_buy.status_code, 400)
+
+        # Buyer buys 8 out of 10
+        self.client.force_login(self.buyer)
+        buy_resp = self.client.post(
+            reverse("api_material_buy", args=[ten_mat.id]),
+            data=json.dumps({"quantity_bought": 8, "note": "Picking up with mini-truck"}),
+            content_type="application/json",
+        )
+        self.assertEqual(buy_resp.status_code, 201)
+        body = buy_resp.json()
+        self.assertEqual(body["purchase"]["quantity_bought"], 8.0)
+        self.assertEqual(body["purchase"]["remaining_after"], 2.0)
+        self.assertEqual(body["purchase"]["total_amount"], 2000.0)
+        self.assertEqual(body["material"]["initial_quantity"], 10.0)
+        self.assertEqual(body["material"]["remaining_quantity"], 2.0)
+        self.assertEqual(body["material"]["sold_quantity"], 8.0)
+        self.assertEqual(body["material"]["status"], Material.STATUS_AVAILABLE)
+        self.assertEqual(body["material"]["selling_price"], 500.0)
+
+        # Cannot buy 3 when only 2 remain
+        over_buy = self.client.post(
+            reverse("api_material_buy", args=[ten_mat.id]),
+            data=json.dumps({"quantity_bought": 3}),
+            content_type="application/json",
+        )
+        self.assertEqual(over_buy.status_code, 400)
+
+        # Seller sees the 8-of-10 buyer update in My Listings and can acknowledge it
+        self.client.force_login(self.seller)
+        my_resp = self.client.get(reverse("api_my_listings"))
+        self.assertEqual(my_resp.status_code, 200)
+        my_data = my_resp.json()
+        self.assertEqual(my_data["dashboard"]["unacknowledged_sales_count"], 1)
+        self.assertEqual(my_data["dashboard"]["total_units_sold"], 8.0)
+        self.assertEqual(my_data["recent_purchases"][0]["quantity_bought"], 8.0)
+        self.assertEqual(my_data["recent_purchases"][0]["remaining_after"], 2.0)
+        self.assertEqual(my_data["recent_purchases"][0]["buyer_name"], "API Buyer")
+
+        ack_resp = self.client.post(reverse("api_my_listings_acknowledge_sales"))
+        self.assertEqual(ack_resp.status_code, 200)
+        self.assertEqual(ack_resp.json()["acknowledged"], 1)
+
+        # Buyer buys the remaining 2 -> listing becomes Sold (0 remaining)
+        self.client.force_login(self.buyer)
+        final_buy = self.client.post(
+            reverse("api_material_buy", args=[ten_mat.id]),
+            data=json.dumps({"quantity_bought": 2}),
+            content_type="application/json",
+        )
+        self.assertEqual(final_buy.status_code, 201)
+        self.assertEqual(final_buy.json()["material"]["status"], Material.STATUS_SOLD)
+        self.assertEqual(final_buy.json()["material"]["remaining_quantity"], 0.0)
+        self.assertEqual(final_buy.json()["material"]["sold_quantity"], 10.0)

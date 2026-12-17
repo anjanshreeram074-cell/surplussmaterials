@@ -194,6 +194,7 @@ class SearchAndViewsTests(TestCase):
                 "lng": "77.606600",
                 "address": "MG Road",
                 "confirm_actual_photos": True,
+                "confirm_site_authorization": True,
             }
         )
         self.assertTrue(form.is_valid(), form.errors)
@@ -287,6 +288,7 @@ class SearchAndViewsTests(TestCase):
                     "lng": "77.606600",
                     "address": "MG Road, Bengaluru",
                     "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
                     "images": [make_test_image()],
                 },
             )

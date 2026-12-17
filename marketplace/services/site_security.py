@@ -1,0 +1,170 @@
+import hashlib
+import io
+import math
+from decimal import Decimal
+
+from django.core.exceptions import ValidationError
+from PIL import Image, ImageDraw, ImageFont
+
+from marketplace.models import ConstructionSite, MaterialImage
+from marketplace.services.distance import bounding_box, haversine_km
+
+UNIFORM_HASHES = {"0" * 16, "f" * 16}
+
+
+def find_matching_protected_site(lat: float, lng: float):
+    """Return the closest active ConstructionSite whose geofence covers (lat, lng), or (None, None)."""
+    min_lat, max_lat, min_lng, max_lng = bounding_box(float(lat), float(lng), 5.0)
+    candidates = ConstructionSite.objects.filter(
+        is_active=True,
+        lat__gte=Decimal(str(round(min_lat, 6))),
+        lat__lte=Decimal(str(round(max_lat, 6))),
+        lng__gte=Decimal(str(round(min_lng, 6))),
+        lng__lte=Decimal(str(round(max_lng, 6))),
+    ).select_related("owner")
+
+    closest_site = None
+    closest_dist_m = None
+    for site in candidates:
+        dist_m = haversine_km(float(lat), float(lng), float(site.lat), float(site.lng)) * 1000.0
+        if dist_m <= float(site.radius_meters):
+            if closest_dist_m is None or dist_m < closest_dist_m:
+                closest_site = site
+                closest_dist_m = dist_m
+    return closest_site, closest_dist_m
+
+
+def verify_site_upload_authorization(*, user, lat: float, lng: float, site_pin: str = ""):
+    """Enforce site-owner PIN protection if (lat, lng) falls inside a registered ConstructionSite."""
+    site, _dist_m = find_matching_protected_site(lat, lng)
+    if site is None:
+        return None, False
+
+    if site.owner_id == user.id:
+        return site, True
+
+    if site.check_pin((site_pin or "").strip()):
+        return site, True
+
+    raise ValidationError(
+        f'This pickup pin falls inside the protected construction site "{site.site_name}". '
+        "Enter the owner's Site Authorization PIN or ask the site owner to publish this listing."
+    )
+
+
+def obfuscate_site_coordinates(material_id: int, lat: float, lng: float) -> tuple[float, float]:
+    """Return a deterministic ~155m neighborhood coordinate offset to shield exact site locations."""
+    angle = ((int(material_id) * 137) % 360) * (math.pi / 180.0)
+    delta_lat = 0.0014 * math.cos(angle)
+    delta_lng = 0.0014 * math.sin(angle)
+    return round(float(lat) + delta_lat, 4), round(float(lng) + delta_lng, 4)
+
+
+def compute_image_fingerprints(uploaded_file) -> tuple[str, str, tuple[int, int]]:
+    """Compute SHA-256 digest and 64-bit difference hash (dHash) for duplicate/stolen image detection."""
+    uploaded_file.seek(0)
+    raw = uploaded_file.read()
+    sha256_hex = hashlib.sha256(raw).hexdigest()
+
+    with Image.open(io.BytesIO(raw)) as img:
+        dims = img.size
+        gray = img.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+        pixels = list(gray.getdata())
+
+    bits = 0
+    for row in range(8):
+        offset = row * 9
+        for col in range(8):
+            bits = (bits << 1) | (1 if pixels[offset + col] > pixels[offset + col + 1] else 0)
+    dhash_hex = f"{bits:016x}"
+    uploaded_file.seek(0)
+    return sha256_hex, dhash_hex, dims
+
+
+def hamming_distance_hex(hex_a: str, hex_b: str) -> int:
+    if not hex_a or not hex_b or len(hex_a) != len(hex_b):
+        return 64
+    return (int(hex_a, 16) ^ int(hex_b, 16)).bit_count()
+
+
+def check_duplicate_third_party_images(
+    files,
+    *,
+    user,
+    exclude_material_id: int | None = None,
+) -> list[tuple[str, str]]:
+    """Reject images that match another seller's uploaded photos (exact SHA-256 or perceptual dHash)."""
+    other_images_qs = MaterialImage.objects.exclude(material__seller=user)
+    if exclude_material_id:
+        other_images_qs = other_images_qs.exclude(material_id=exclude_material_id)
+
+    other_hashes = list(
+        other_images_qs.exclude(sha256_hash="", perceptual_hash="").values_list(
+            "sha256_hash", "perceptual_hash", "material_id"
+        )
+    )
+    known_sha = {row[0]: row[2] for row in other_hashes if row[0]}
+
+    fingerprints = []
+    for f in files:
+        sha256_hex, dhash_hex, (width, height) = compute_image_fingerprints(f)
+        if sha256_hex in known_sha:
+            raise ValidationError(
+                f"'{f.name}' is identical to a photo already uploaded by another seller. "
+                "Reusing third-party site photos is prohibited."
+            )
+
+        if width >= 32 and height >= 32 and dhash_hex not in UNIFORM_HASHES:
+            for _other_sha, other_dhash, _mat_id in other_hashes:
+                if not other_dhash or other_dhash in UNIFORM_HASHES:
+                    continue
+                if hamming_distance_hex(dhash_hex, other_dhash) <= 4:
+                    raise ValidationError(
+                        f"'{f.name}' visually matches an existing listing photo from another seller. "
+                        "Please capture fresh photos of your own material."
+                    )
+
+        fingerprints.append((sha256_hex, dhash_hex))
+    return fingerprints
+
+
+def sanitize_and_watermark_image(uploaded_file, watermark_text: str | None = None) -> tuple[bytes, str, str]:
+    """Re-encode pixel data without EXIF/GPS metadata and apply a subtle BuildBack attribution tag."""
+    format_ext_map = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
+    uploaded_file.seek(0)
+    with Image.open(uploaded_file) as img:
+        img_format = (img.format or "JPEG").upper()
+        ext = format_ext_map.get(img_format, ".jpg")
+        save_fmt = img_format if img_format in format_ext_map else "JPEG"
+        has_alpha = save_fmt in ("PNG", "WEBP") and img.mode in ("RGBA", "LA", "P")
+
+        clean_img = Image.new("RGBA" if has_alpha else "RGB", img.size)
+        clean_img.paste(img.convert(clean_img.mode))
+
+        if watermark_text and clean_img.width >= 160 and clean_img.height >= 120:
+            overlay = clean_img.convert("RGBA")
+            badge_layer = Image.new("RGBA", overlay.size, (0, 0, 0, 0))
+            draw = ImageDraw.Draw(badge_layer)
+            font = ImageFont.load_default()
+            label = watermark_text[:48]
+            bbox = draw.textbbox((0, 0), label, font=font)
+            text_w = bbox[2] - bbox[0]
+            text_h = bbox[3] - bbox[1]
+            pad_x, pad_y = 8, 5
+            margin = 10
+            box_w = text_w + pad_x * 2
+            box_h = text_h + pad_y * 2
+            x0 = max(margin, overlay.width - box_w - margin)
+            y0 = max(margin, overlay.height - box_h - margin)
+            draw.rounded_rectangle(
+                [x0, y0, x0 + box_w, y0 + box_h],
+                radius=6,
+                fill=(26, 36, 30, 155),
+            )
+            draw.text((x0 + pad_x, y0 + pad_y), label, font=font, fill=(246, 247, 242, 235))
+            composited = Image.alpha_composite(overlay, badge_layer)
+            clean_img = composited if has_alpha else composited.convert("RGB")
+
+        out = io.BytesIO()
+        clean_img.save(out, format=save_fmt)
+        return out.getvalue(), save_fmt, ext

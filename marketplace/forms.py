@@ -5,7 +5,7 @@ from django import forms
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 
-from .models import Material, User
+from .models import ConstructionSite, ListingReport, Material, MaterialPurchase, User
 
 
 def normalize_phone_digits(raw_phone: str) -> str:
@@ -186,6 +186,38 @@ class MaterialForm(forms.ModelForm):
             "required": "Please confirm that these photos show the actual material you are selling."
         },
     )
+    confirm_site_authorization = forms.BooleanField(
+        required=True,
+        label="I own these materials or have explicit site-owner authorization to list and release them.",
+        error_messages={
+            "required": "Please confirm you own or are authorized by the construction site owner to sell these materials."
+        },
+    )
+    site_name = forms.CharField(
+        max_length=160,
+        required=False,
+        widget=forms.TextInput(
+            attrs={
+                "placeholder": "e.g., Prestige Lakeside Phase 2 (Block B)",
+                "autocomplete": "off",
+            }
+        ),
+    )
+    uploader_role = forms.ChoiceField(
+        choices=Material.UPLOADER_ROLE_CHOICES,
+        required=False,
+        initial=Material.UPLOADER_SITE_OWNER,
+    )
+    site_authorization_pin = forms.CharField(
+        max_length=32,
+        required=False,
+        widget=forms.PasswordInput(
+            attrs={
+                "placeholder": "Required only if pinning inside a protected site",
+                "autocomplete": "off",
+            }
+        ),
+    )
 
     class Meta:
         model = Material
@@ -197,6 +229,8 @@ class MaterialForm(forms.ModelForm):
             "original_price",
             "selling_price",
             "condition",
+            "site_name",
+            "uploader_role",
         ]
         widgets = {
             "name": forms.TextInput(attrs={"placeholder": "e.g., Kajaria Vitrified Floor Tiles 2x2 ft"}),
@@ -227,6 +261,13 @@ class MaterialForm(forms.ModelForm):
         address = self.cleaned_data.get("address", "")
         return re.sub(r"[\x00-\x1f\x7f]", "", address).strip()
 
+    def clean_site_name(self):
+        site_name = self.cleaned_data.get("site_name", "")
+        return re.sub(r"[\x00-\x1f\x7f]", "", site_name).strip()
+
+    def clean_uploader_role(self):
+        return self.cleaned_data.get("uploader_role") or Material.UPLOADER_SITE_OWNER
+
     def clean(self):
         cleaned = super().clean()
         quantity = cleaned.get("quantity")
@@ -241,3 +282,50 @@ class MaterialForm(forms.ModelForm):
         if original is not None and selling is not None and selling > original:
             self.add_error("selling_price", "Selling price should not exceed the original price.")
         return cleaned
+
+
+class ConstructionSiteForm(forms.Form):
+    site_name = forms.CharField(max_length=160)
+    address = forms.CharField(max_length=255, required=False)
+    lat = forms.DecimalField(max_digits=9, decimal_places=6, min_value=Decimal("-90"), max_value=Decimal("90"))
+    lng = forms.DecimalField(max_digits=9, decimal_places=6, min_value=Decimal("-180"), max_value=Decimal("180"))
+    radius_meters = forms.IntegerField(min_value=50, max_value=5000, required=False, initial=300)
+    site_pin = forms.CharField(min_length=4, max_length=32)
+
+    def clean_site_name(self):
+        name = re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data["site_name"]).strip()
+        if len(name) < 3:
+            raise forms.ValidationError("Site name must be at least 3 characters.")
+        return name
+
+    def clean_address(self):
+        return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("address", "")).strip()
+
+    def clean_radius_meters(self):
+        return self.cleaned_data.get("radius_meters") or 300
+
+    def clean_site_pin(self):
+        pin = self.cleaned_data["site_pin"].strip()
+        if len(pin) < 4:
+            raise forms.ValidationError("Site Authorization PIN must be at least 4 characters.")
+        return pin
+
+
+class ListingReportForm(forms.Form):
+    reason = forms.ChoiceField(choices=ListingReport.REASON_CHOICES)
+    details = forms.CharField(max_length=1000, required=False)
+
+    def clean_details(self):
+        return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("details", "")).strip()
+
+
+class MaterialPurchaseForm(forms.Form):
+    quantity_bought = forms.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+    )
+    note = forms.CharField(max_length=255, required=False)
+
+    def clean_note(self):
+        return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("note", "")).strip()

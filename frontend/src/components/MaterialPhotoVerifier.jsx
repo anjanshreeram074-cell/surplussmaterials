@@ -38,6 +38,24 @@ export const CATEGORY_INFO = {
   },
 };
 
+export const SUSPICIOUS_FILENAME_TERMS = [
+  "screenshot",
+  "shutterstock",
+  "istock",
+  "getty",
+  "alamy",
+  "depositphotos",
+  "freepik",
+  "pinterest",
+  "whatsapp",
+  "stock",
+];
+
+export function checkSuspiciousSourceHint(filename) {
+  const lower = (filename || "").toLowerCase();
+  return SUSPICIOUS_FILENAME_TERMS.find((term) => lower.includes(term)) || null;
+}
+
 export function checkFileCategoryMismatch(filename, expectedCategory) {
   if (!expectedCategory || !CATEGORY_HINTS[expectedCategory]) return null;
   const tokens = (filename || "").toLowerCase().match(/[a-z]+/g) || [];
@@ -75,16 +93,20 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
         (file) =>
           new Promise((resolve) => {
             const mismatch = checkFileCategoryMismatch(file.name, category);
+            const sourceHint = checkSuspiciousSourceHint(file.name);
             const url = URL.createObjectURL(file);
             const img = new Image();
             img.onload = () => {
               URL.revokeObjectURL(url);
+              const lowRes = img.naturalWidth < 240 || img.naturalHeight < 240;
               resolve({
                 name: file.name,
                 sizeKb: Math.max(1, Math.round(file.size / 1024)),
                 width: img.naturalWidth,
                 height: img.naturalHeight,
                 validDecode: img.naturalWidth > 0 && img.naturalHeight > 0,
+                lowRes,
+                sourceHint,
                 mismatch,
               });
             };
@@ -96,6 +118,8 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
                 width: 0,
                 height: 0,
                 validDecode: false,
+                lowRes: false,
+                sourceHint,
                 mismatch,
               });
             };
@@ -113,6 +137,7 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
 
   const totalCount = existingCount + files.length;
   const mismatchCount = metaList.filter((m) => Boolean(m.mismatch) || !m.validDecode).length;
+  const warningCount = metaList.filter((m) => m.lowRes || Boolean(m.sourceHint)).length;
 
   return (
     <div
@@ -135,15 +160,17 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
               Material Verification &bull; Target: {info.label}
             </div>
             <div className="label-muted" style={{ fontSize: "12px" }}>
-              {info.guide}
+              {info.guide} EXIF/GPS metadata is stripped and images are fingerprinted &amp; watermarked against third-party reuse.
             </div>
           </div>
         </div>
 
         {totalCount > 0 ? (
-          <span className={`delta-pill ${mismatchCount > 0 ? "delta-pill--rust" : "delta-pill--green"}`}>
+          <span className={`delta-pill ${mismatchCount > 0 ? "delta-pill--rust" : warningCount > 0 ? "delta-pill--ochre" : "delta-pill--green"}`}>
             {mismatchCount > 0
               ? `${mismatchCount} photo mismatch`
+              : warningCount > 0
+              ? `${warningCount} low-res / non-original warning`
               : `${totalCount} photo${totalCount === 1 ? "" : "s"} verified format`}
           </span>
         ) : (
@@ -177,6 +204,14 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
                 </span>
               ) : !m.validDecode ? (
                 <span style={{ color: "var(--rust)", fontWeight: 600 }}>Unreadable image</span>
+              ) : m.sourceHint ? (
+                <span style={{ color: "var(--ochre)", fontWeight: 600 }}>
+                  Filename suggests &ldquo;{m.sourceHint}&rdquo; &mdash; use original site photos
+                </span>
+              ) : m.lowRes ? (
+                <span style={{ color: "var(--ochre)", fontWeight: 600 }}>
+                  Low resolution ({m.width}&times;{m.height}) &mdash; shoot closer in daylight
+                </span>
               ) : (
                 <span style={{ color: "var(--green)", fontWeight: 600 }}>Verified for {info.label}</span>
               )}

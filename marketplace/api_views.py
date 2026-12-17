@@ -1,4 +1,5 @@
 import json
+from decimal import Decimal
 from functools import wraps
 from urllib.parse import urlparse
 
@@ -22,13 +23,16 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST
 
 from .forms import (
+    ConstructionSiteForm,
+    ListingReportForm,
     LoginForm,
     MaterialForm,
+    MaterialPurchaseForm,
     RegisterForm,
     RoleChoiceForm,
     normalize_phone_digits,
 )
-from .models import Location, Material, MaterialImage, User
+from .models import ConstructionSite, ListingReport, Location, Material, MaterialImage, MaterialPurchase, User
 from .security import (
     clear_rate_limit,
     get_client_ip,
@@ -41,6 +45,12 @@ from .services.calculator import VEHICLE_DEFAULTS
 from .services.cloudinary_service import upload_material_image, validate_uploaded_images
 from .services.distance import get_road_distance, haversine_km
 from .services.search import resolve_buyer_location, search_materials
+from .services.site_security import (
+    check_duplicate_third_party_images,
+    find_matching_protected_site,
+    obfuscate_site_coordinates,
+    verify_site_upload_authorization,
+)
 from .views import CATEGORY_META, _greeting_for_hour, _serialize_vehicle_defaults, calculator_estimate_view
 
 
@@ -76,14 +86,38 @@ def _serialize_user(user: User) -> dict:
     }
 
 
-def _serialize_material_item(mat: Material, loc: Location = None, *, distance_km=None, duration_minutes=None, include_contact=True) -> dict:
+def _serialize_material_item(
+    mat: Material,
+    loc: Location = None,
+    *,
+    distance_km=None,
+    duration_minutes=None,
+    include_contact=True,
+    approximate_location=False,
+) -> dict:
     can_contact = include_contact and mat.status == Material.STATUS_AVAILABLE
+    loc_payload = None
+    if loc:
+        out_lat, out_lng = (
+            obfuscate_site_coordinates(mat.id, float(loc.lat), float(loc.lng))
+            if approximate_location
+            else (float(loc.lat), float(loc.lng))
+        )
+        loc_payload = {
+            "lat": out_lat,
+            "lng": out_lng,
+            "address": loc.address,
+            "is_approximate": bool(approximate_location),
+        }
     return {
         "id": mat.id,
         "name": mat.name,
         "category": mat.category,
         "category_display": mat.get_category_display(),
+        "initial_quantity": float(mat.effective_initial_quantity),
         "quantity": float(mat.quantity),
+        "remaining_quantity": float(mat.remaining_quantity),
+        "sold_quantity": float(mat.sold_quantity),
         "unit": mat.unit,
         "original_price": float(mat.original_price),
         "selling_price": float(mat.selling_price),
@@ -94,16 +128,15 @@ def _serialize_material_item(mat: Material, loc: Location = None, *, distance_km
         "condition": mat.condition,
         "status": mat.status,
         "status_display": mat.get_status_display(),
+        "site_name": mat.site_name,
+        "uploader_role": mat.uploader_role,
+        "uploader_role_display": mat.get_uploader_role_display(),
+        "site_pin_verified": bool(mat.site_pin_verified),
+        "is_under_review": mat.status == Material.STATUS_UNDER_REVIEW,
         "created_at": mat.created_at.isoformat(),
         "display_image_url": mat.display_image_url,
         "images": [{"id": img.id, "url": img.display_url, "position": img.position} for img in mat.images.all()],
-        "location": {
-            "lat": float(loc.lat),
-            "lng": float(loc.lng),
-            "address": loc.address,
-        }
-        if loc
-        else None,
+        "location": loc_payload,
         "distance_km": distance_km,
         "duration_minutes": duration_minutes,
         "seller": {
@@ -113,6 +146,50 @@ def _serialize_material_item(mat: Material, loc: Location = None, *, distance_km
             "whatsapp_digits": mat.seller.whatsapp_digits if can_contact else "",
         },
     }
+
+
+def _serialize_purchase(purchase: MaterialPurchase, *, include_buyer_contact: bool = False) -> dict:
+    mat = purchase.material
+    return {
+        "id": purchase.id,
+        "material_id": mat.id,
+        "material_name": mat.name,
+        "unit": mat.unit,
+        "initial_quantity": float(mat.effective_initial_quantity),
+        "quantity_bought": float(purchase.quantity_bought),
+        "unit_price": float(purchase.unit_price),
+        "total_amount": float(purchase.total_amount),
+        "remaining_after": float(purchase.remaining_after),
+        "note": purchase.note,
+        "seller_acknowledged": bool(purchase.seller_acknowledged),
+        "buyer_name": purchase.buyer.name,
+        "buyer_phone": purchase.buyer.phone if include_buyer_contact else "",
+        "created_at": purchase.created_at.isoformat(),
+    }
+
+
+def _apply_quantity_deduction(material: Material, qty_sold: Decimal) -> Decimal:
+    """Deduct sold quantity from material and scale prices proportionally; mark sold if 0 remains."""
+    if material.initial_quantity is None:
+        material.initial_quantity = material.quantity
+
+    remaining = (material.quantity - qty_sold).quantize(Decimal("0.01"))
+    if remaining <= Decimal("0.00"):
+        material.status = Material.STATUS_SOLD
+        material.save(update_fields=["status", "initial_quantity"])
+        return Decimal("0.00")
+
+    ratio = remaining / material.quantity
+    new_orig = max(Decimal("0.01"), (material.original_price * ratio).quantize(Decimal("0.01")))
+    new_sell = max(Decimal("0.01"), (material.selling_price * ratio).quantize(Decimal("0.01")))
+    if new_sell > new_orig:
+        new_sell = new_orig
+
+    material.quantity = remaining
+    material.original_price = new_orig
+    material.selling_price = new_sell
+    material.save(update_fields=["initial_quantity", "quantity", "original_price", "selling_price"])
+    return remaining
 
 
 def _public_config() -> dict:
@@ -460,7 +537,7 @@ def api_dashboard_view(request):
             ],
             "categories": category_breakdown,
             "featured_items": [
-                _serialize_material_item(mat, loc, distance_km=dist)
+                _serialize_material_item(mat, loc, distance_km=dist, approximate_location=True)
                 for mat, loc, dist in featured_entries
             ],
         }
@@ -501,23 +578,30 @@ def api_materials_collection_view(request):
                 item.location,
                 distance_km=item.road_km,
                 duration_minutes=item.duration_minutes,
+                approximate_location=True,
             )
             for item in page_obj.object_list
         ]
-        map_pins = [
-            {
-                "id": item.material.id,
-                "title": item.material.name,
-                "price": float(item.material.selling_price),
-                "category": item.material.get_category_display(),
-                "lat": float(item.location.lat),
-                "lng": float(item.location.lng),
-                "address": item.location.address,
-                "distance_km": item.road_km,
-                "url": f"/materials/{item.material.id}",
-            }
-            for item in page_obj.object_list
-        ]
+        map_pins = []
+        for item in page_obj.object_list:
+            pin_lat, pin_lng = obfuscate_site_coordinates(
+                item.material.id,
+                float(item.location.lat),
+                float(item.location.lng),
+            )
+            map_pins.append(
+                {
+                    "id": item.material.id,
+                    "title": item.material.name,
+                    "price": float(item.material.selling_price),
+                    "category": item.material.get_category_display(),
+                    "lat": pin_lat,
+                    "lng": pin_lng,
+                    "address": item.location.address,
+                    "distance_km": item.road_km,
+                    "url": f"/materials/{item.material.id}",
+                }
+            )
         return JsonResponse(
             {
                 "ok": True,
@@ -535,35 +619,84 @@ def api_materials_collection_view(request):
         )
 
     if request.method == "POST":
+        if not request.user.is_seller:
+            security_logger.warning("Buyer attempted material creation user=%s", request.user.id)
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "error": "Only Seller accounts can publish construction site materials. Switch your role to Seller first.",
+                },
+                status=403,
+            )
         if hit_rate_limit("sell_write", f"user:{request.user.id}", limit=20, window_seconds=600):
             return JsonResponse({"ok": False, "error": "Too many listing submissions. Please wait a few minutes."}, status=429)
 
         form = MaterialForm(request.POST)
         files = request.FILES.getlist("images")
         image_errors = []
+        image_fingerprints = []
         try:
             valid_files = validate_uploaded_images(
                 files,
                 existing_count=0,
                 expected_category=request.POST.get("category"),
             )
+            image_fingerprints = check_duplicate_third_party_images(valid_files, user=request.user)
         except ValidationError as exc:
             valid_files = []
             image_errors = list(exc.messages)
 
         if form.is_valid() and not image_errors:
             try:
-                uploaded_urls = [upload_material_image(f) for f in valid_files]
+                matched_site, pin_verified = verify_site_upload_authorization(
+                    user=request.user,
+                    lat=float(form.cleaned_data["lat"]),
+                    lng=float(form.cleaned_data["lng"]),
+                    site_pin=form.cleaned_data.get("site_authorization_pin", ""),
+                )
+            except ValidationError as exc:
+                security_logger.warning(
+                    "Blocked unauthorized protected-site upload user=%s lat=%s lng=%s",
+                    request.user.id,
+                    form.cleaned_data["lat"],
+                    form.cleaned_data["lng"],
+                )
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "error": exc.messages[0],
+                        "errors": {"site_authorization_pin": exc.messages},
+                    },
+                    status=403,
+                )
+
+            watermark_label = f"BuildBack • Seller #{request.user.id}"
+            try:
+                uploaded_urls = [
+                    upload_material_image(f, watermark_text=watermark_label)
+                    for f in valid_files
+                ]
             except Exception as exc:
                 return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
             with transaction.atomic():
                 material = form.save(commit=False)
                 material.seller = request.user
+                material.site = matched_site
+                material.site_pin_verified = pin_verified
+                if matched_site and not material.site_name:
+                    material.site_name = matched_site.site_name
                 material.save()
 
                 for idx, url in enumerate(uploaded_urls):
-                    MaterialImage.objects.create(material=material, image_url=url, position=idx)
+                    sha_hex, dhash_hex = image_fingerprints[idx]
+                    MaterialImage.objects.create(
+                        material=material,
+                        image_url=url,
+                        position=idx,
+                        sha256_hash=sha_hex,
+                        perceptual_hash=dhash_hex,
+                    )
 
                 loc, _ = Location.objects.update_or_create(
                     owner_type=Location.OWNER_MATERIAL,
@@ -574,7 +707,7 @@ def api_materials_collection_view(request):
                         "address": form.cleaned_data.get("address", "").strip(),
                     },
                 )
-            security_logger.info("API material created id=%s seller=%s", material.id, request.user.id)
+            security_logger.info("API material created id=%s seller=%s site_verified=%s", material.id, request.user.id, pin_verified)
             return JsonResponse({"ok": True, "material": _serialize_material_item(material, loc)}, status=201)
 
         return JsonResponse(
@@ -613,6 +746,15 @@ def api_material_detail_view(request, pk):
             float(mat_location.lng),
         )
 
+    is_owner = material.seller_id == request.user.id
+    approximate_pin = not is_owner and not material.site_pin_verified
+    include_contact = material.status == Material.STATUS_AVAILABLE
+    already_reported = ListingReport.objects.filter(material=material, reporter=request.user).exists()
+    purchases_qs = material.purchases.select_related("buyer", "material")
+    if not is_owner:
+        purchases_qs = purchases_qs.filter(buyer=request.user)
+    purchases_payload = [_serialize_purchase(p, include_buyer_contact=is_owner) for p in purchases_qs]
+
     return JsonResponse(
         {
             "ok": True,
@@ -621,10 +763,18 @@ def api_material_detail_view(request, pk):
                 mat_location,
                 distance_km=road_distance.km if road_distance else None,
                 duration_minutes=road_distance.minutes if road_distance else None,
+                include_contact=include_contact,
+                approximate_location=approximate_pin,
             ),
             "buyer_location": buyer_loc,
             "vehicle_defaults": _serialize_vehicle_defaults(),
-            "is_owner": material.seller_id == request.user.id,
+            "is_owner": is_owner,
+            "already_reported": already_reported,
+            "purchases": purchases_payload,
+            "report_reasons": [
+                {"value": value, "label": label}
+                for value, label in ListingReport.REASON_CHOICES
+            ],
         }
     )
 
@@ -633,6 +783,11 @@ def api_material_detail_view(request, pk):
 @_api_login_required
 @require_POST
 def api_material_edit_view(request, pk):
+    if not request.user.is_seller:
+        return JsonResponse(
+            {"ok": False, "error": "Only Seller accounts can edit material listings."},
+            status=403,
+        )
     material = get_object_or_404(Material, pk=pk, seller=request.user)
     if hit_rate_limit("sell_write", f"user:{request.user.id}", limit=20, window_seconds=600):
         return JsonResponse({"ok": False, "error": "Too many listing updates. Please wait a few minutes."}, status=429)
@@ -643,11 +798,17 @@ def api_material_edit_view(request, pk):
     new_files = request.FILES.getlist("images")
 
     image_errors = []
+    image_fingerprints = []
     try:
         valid_files = validate_uploaded_images(
             new_files,
             existing_count=len(kept_images),
             expected_category=request.POST.get("category") or material.category,
+        )
+        image_fingerprints = check_duplicate_third_party_images(
+            valid_files,
+            user=request.user,
+            exclude_material_id=material.id,
         )
     except ValidationError as exc:
         valid_files = []
@@ -656,12 +817,45 @@ def api_material_edit_view(request, pk):
     form = MaterialForm(request.POST, instance=material)
     if form.is_valid() and not image_errors:
         try:
-            new_urls = [upload_material_image(f) for f in valid_files]
+            matched_site, pin_verified = verify_site_upload_authorization(
+                user=request.user,
+                lat=float(form.cleaned_data["lat"]),
+                lng=float(form.cleaned_data["lng"]),
+                site_pin=form.cleaned_data.get("site_authorization_pin", ""),
+            )
+        except ValidationError as exc:
+            security_logger.warning(
+                "Blocked unauthorized protected-site edit user=%s material=%s",
+                request.user.id,
+                material.id,
+            )
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "error": exc.messages[0],
+                    "errors": {"site_authorization_pin": exc.messages},
+                },
+                status=403,
+            )
+
+        watermark_label = f"BuildBack • Seller #{request.user.id}"
+        try:
+            new_urls = [
+                upload_material_image(f, watermark_text=watermark_label)
+                for f in valid_files
+            ]
         except Exception as exc:
             return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
+        sold_so_far = material.sold_quantity
         with transaction.atomic():
-            material = form.save()
+            material = form.save(commit=False)
+            material.initial_quantity = sold_so_far + material.quantity
+            material.site = matched_site
+            material.site_pin_verified = pin_verified or material.site_pin_verified
+            if matched_site and not material.site_name:
+                material.site_name = matched_site.site_name
+            material.save()
             material.images.exclude(id__in=[img.id for img in kept_images]).delete()
             for idx, img in enumerate(kept_images):
                 if img.position != idx:
@@ -669,7 +863,14 @@ def api_material_edit_view(request, pk):
                     img.save(update_fields=["position"])
             offset = len(kept_images)
             for idx, url in enumerate(new_urls):
-                MaterialImage.objects.create(material=material, image_url=url, position=offset + idx)
+                sha_hex, dhash_hex = image_fingerprints[idx]
+                MaterialImage.objects.create(
+                    material=material,
+                    image_url=url,
+                    position=offset + idx,
+                    sha256_hash=sha_hex,
+                    perceptual_hash=dhash_hex,
+                )
             loc, _ = Location.objects.update_or_create(
                 owner_type=Location.OWNER_MATERIAL,
                 owner_id=material.id,
@@ -697,11 +898,133 @@ def api_material_edit_view(request, pk):
 @_api_login_required
 @require_POST
 def api_material_mark_sold_view(request, pk):
-    material = get_object_or_404(Material, pk=pk, seller=request.user)
-    material.status = Material.STATUS_SOLD
-    material.save(update_fields=["status"])
+    is_json = (request.content_type or "").split(";")[0].strip().lower() == "application/json"
+    payload = _parse_json_body(request) if (is_json and request.body) else {}
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    raw_qty = payload.get("quantity_sold")
+    with transaction.atomic():
+        material = get_object_or_404(Material.objects.select_for_update(), pk=pk, seller=request.user)
+        if raw_qty not in (None, ""):
+            try:
+                qty_sold = Decimal(str(raw_qty)).quantize(Decimal("0.01"))
+            except Exception:
+                return JsonResponse({"ok": False, "error": "Enter a valid quantity sold."}, status=400)
+            if qty_sold <= Decimal("0.00") or qty_sold > material.quantity:
+                return JsonResponse(
+                    {"ok": False, "error": f"Quantity sold must be between 0.01 and {material.quantity} {material.unit}."},
+                    status=400,
+                )
+            remaining = _apply_quantity_deduction(material, qty_sold)
+            security_logger.info(
+                "API material partial sale id=%s seller=%s qty_sold=%s remaining=%s",
+                material.id,
+                request.user.id,
+                qty_sold,
+                remaining,
+            )
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "status": material.status,
+                    "remaining_quantity": float(material.remaining_quantity),
+                    "sold_quantity": float(material.sold_quantity),
+                }
+            )
+
+        if material.initial_quantity is None:
+            material.initial_quantity = material.quantity
+        material.status = Material.STATUS_SOLD
+        material.save(update_fields=["status", "initial_quantity"])
     security_logger.info("API material marked sold id=%s seller=%s", material.id, request.user.id)
     return JsonResponse({"ok": True, "status": material.status})
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_material_buy_view(request, pk):
+    if hit_rate_limit("buy_write", f"user:{request.user.id}", limit=20, window_seconds=600):
+        return JsonResponse({"ok": False, "error": "Too many purchase updates. Please wait a few minutes."}, status=429)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    form = MaterialPurchaseForm(data=payload)
+    if not form.is_valid():
+        return JsonResponse(
+            {
+                "ok": False,
+                "error": "Enter a valid quantity to buy (greater than 0).",
+                "errors": form.errors,
+            },
+            status=400,
+        )
+
+    qty_bought = form.cleaned_data["quantity_bought"].quantize(Decimal("0.01"))
+    note = form.cleaned_data.get("note", "")
+
+    with transaction.atomic():
+        material = get_object_or_404(
+            Material.objects.select_for_update().select_related("seller"),
+            pk=pk,
+        )
+        if material.seller_id == request.user.id:
+            return JsonResponse({"ok": False, "error": "You cannot buy from your own listing."}, status=400)
+        if material.status != Material.STATUS_AVAILABLE:
+            return JsonResponse({"ok": False, "error": "This listing is no longer available for purchase."}, status=400)
+        if qty_bought > material.quantity:
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "error": f"Only {material.quantity} {material.unit} remaining out of {material.effective_initial_quantity} {material.unit}.",
+                },
+                status=400,
+            )
+
+        unit_price = material.unit_selling_price
+        total_amount = max(Decimal("0.01"), (unit_price * qty_bought).quantize(Decimal("0.01")))
+        remaining_after = _apply_quantity_deduction(material, qty_bought)
+        purchase = MaterialPurchase.objects.create(
+            material=material,
+            buyer=request.user,
+            quantity_bought=qty_bought,
+            unit_price=unit_price,
+            total_amount=total_amount,
+            remaining_after=remaining_after,
+            note=note,
+            seller_acknowledged=False,
+        )
+
+    loc = material.get_location()
+    approximate_pin = not material.site_pin_verified
+    security_logger.info(
+        "API material purchased id=%s buyer=%s seller=%s qty=%s remaining=%s",
+        material.id,
+        request.user.id,
+        material.seller_id,
+        qty_bought,
+        remaining_after,
+    )
+    return JsonResponse(
+        {
+            "ok": True,
+            "message": (
+                f"Purchased {qty_bought} {material.unit} out of {material.effective_initial_quantity} {material.unit}. "
+                f"Remaining: {remaining_after} {material.unit}. Seller has been updated."
+            ),
+            "purchase": _serialize_purchase(purchase, include_buyer_contact=False),
+            "material": _serialize_material_item(
+                material,
+                loc,
+                include_contact=material.status == Material.STATUS_AVAILABLE,
+                approximate_location=approximate_pin,
+            ),
+        },
+        status=201,
+    )
 
 
 @never_cache
@@ -722,13 +1045,14 @@ def api_material_delete_view(request, pk):
 @require_GET
 def api_my_listings_view(request):
     status_filter = request.GET.get("status", "all").strip().lower()
-    if status_filter not in ("all", Material.STATUS_AVAILABLE, Material.STATUS_SOLD):
+    if status_filter not in ("all", Material.STATUS_AVAILABLE, Material.STATUS_SOLD, Material.STATUS_UNDER_REVIEW):
         status_filter = "all"
 
     all_qs = Material.objects.filter(seller=request.user)
     active_qs = all_qs.filter(status=Material.STATUS_AVAILABLE)
     active_count = active_qs.count()
     sold_count = all_qs.filter(status=Material.STATUS_SOLD).count()
+    review_count = all_qs.filter(status=Material.STATUS_UNDER_REVIEW).count()
     active_value = float(active_qs.aggregate(total=Sum("selling_price"))["total"] or 0)
     avg_discount_data = all_qs.filter(original_price__gt=0).aggregate(
         avg_pct=Avg(Cast((F("original_price") - F("selling_price")) * 100.0 / F("original_price"), FloatField()))
@@ -749,22 +1073,219 @@ def api_my_listings_view(request):
         )
     }
 
+    seller_purchases_qs = MaterialPurchase.objects.filter(material__seller=request.user).select_related("buyer", "material")
+    unacknowledged_sales_count = seller_purchases_qs.filter(seller_acknowledged=False).count()
+    recent_purchases = [
+        _serialize_purchase(p, include_buyer_contact=True)
+        for p in seller_purchases_qs[:15]
+    ]
+    total_units_sold = float(seller_purchases_qs.aggregate(total=Sum("quantity_bought"))["total"] or 0)
+
     return JsonResponse(
         {
             "ok": True,
             "status_filter": status_filter,
             "dashboard": {
-                "total_count": active_count + sold_count,
+                "total_count": active_count + sold_count + review_count,
                 "active_count": active_count,
                 "sold_count": sold_count,
+                "review_count": review_count,
                 "active_value": active_value,
                 "avg_discount": max(0, avg_discount),
+                "unacknowledged_sales_count": unacknowledged_sales_count,
+                "total_units_sold": total_units_sold,
             },
+            "recent_purchases": recent_purchases,
             "page": page_obj.number,
             "pages": page_obj.paginator.num_pages,
             "has_next": page_obj.has_next(),
             "has_previous": page_obj.has_previous(),
             "results": [_serialize_material_item(mat, loc_map.get(mat.id)) for mat in page_obj.object_list],
+        }
+    )
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_my_listings_acknowledge_sales_view(request):
+    updated = MaterialPurchase.objects.filter(
+        material__seller=request.user,
+        seller_acknowledged=False,
+    ).update(seller_acknowledged=True)
+    return JsonResponse({"ok": True, "acknowledged": updated})
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_material_report_view(request, pk):
+    material = get_object_or_404(Material, pk=pk)
+    if material.seller_id == request.user.id:
+        return JsonResponse({"ok": False, "error": "You cannot report your own listing."}, status=400)
+
+    if hit_rate_limit("report_write", f"user:{request.user.id}", limit=10, window_seconds=600):
+        return JsonResponse({"ok": False, "error": "Too many reports submitted. Please wait a few minutes."}, status=429)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    if ListingReport.objects.filter(material=material, reporter=request.user).exists():
+        return JsonResponse({"ok": False, "error": "You have already reported this listing."}, status=409)
+
+    form = ListingReportForm(data=payload)
+    if not form.is_valid():
+        return JsonResponse({"ok": False, "error": "Select a valid report reason.", "errors": form.errors}, status=400)
+
+    with transaction.atomic():
+        report = ListingReport.objects.create(
+            material=material,
+            reporter=request.user,
+            reason=form.cleaned_data["reason"],
+            details=form.cleaned_data["details"],
+        )
+
+        # Auto-quarantine if reported by a nearby registered site owner or >= 2 unique reporters.
+        quarantine = material.reports.count() >= 2
+        if not quarantine and report.reason in (
+            ListingReport.REASON_UNAUTHORIZED_SITE,
+            ListingReport.REASON_STOLEN_PHOTOS,
+        ):
+            loc = material.get_location()
+            if loc:
+                for site in ConstructionSite.objects.filter(owner=request.user, is_active=True):
+                    dist_m = haversine_km(float(loc.lat), float(loc.lng), float(site.lat), float(site.lng)) * 1000.0
+                    if dist_m <= max(500.0, float(site.radius_meters)):
+                        quarantine = True
+                        break
+
+        if quarantine and material.status == Material.STATUS_AVAILABLE:
+            material.status = Material.STATUS_UNDER_REVIEW
+            material.save(update_fields=["status"])
+            security_logger.warning(
+                "Material quarantined under review id=%s reason=%s reporter=%s",
+                material.id,
+                report.reason,
+                request.user.id,
+            )
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "quarantined": material.status == Material.STATUS_UNDER_REVIEW,
+            "status": material.status,
+            "message": (
+                "Listing has been suspended under review for site-ownership verification."
+                if material.status == Material.STATUS_UNDER_REVIEW
+                else "Report submitted. Thank you for helping keep site listings verified."
+            ),
+        },
+        status=201,
+    )
+
+
+@never_cache
+@_api_login_required
+def api_sites_collection_view(request):
+    if request.method == "GET":
+        sites = list(ConstructionSite.objects.filter(owner=request.user, is_active=True))
+        return JsonResponse(
+            {
+                "ok": True,
+                "sites": [
+                    {
+                        "id": s.id,
+                        "site_name": s.site_name,
+                        "address": s.address,
+                        "lat": float(s.lat),
+                        "lng": float(s.lng),
+                        "radius_meters": s.radius_meters,
+                        "created_at": s.created_at.isoformat(),
+                    }
+                    for s in sites
+                ],
+            }
+        )
+
+    if request.method == "POST":
+        if not request.user.is_seller:
+            return JsonResponse(
+                {"ok": False, "error": "Only Seller accounts can register protected construction sites."},
+                status=403,
+            )
+        payload = _parse_json_body(request)
+        if payload is None:
+            return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+        form = ConstructionSiteForm(data=payload)
+        if not form.is_valid():
+            return JsonResponse({"ok": False, "error": "Please check the site protection fields.", "errors": form.errors}, status=400)
+
+        site = ConstructionSite(
+            owner=request.user,
+            site_name=form.cleaned_data["site_name"],
+            address=form.cleaned_data["address"],
+            lat=form.cleaned_data["lat"],
+            lng=form.cleaned_data["lng"],
+            radius_meters=form.cleaned_data["radius_meters"],
+        )
+        site.set_pin(form.cleaned_data["site_pin"])
+        site.save()
+        security_logger.info("Construction site protected id=%s owner=%s", site.id, request.user.id)
+        return JsonResponse(
+            {
+                "ok": True,
+                "site": {
+                    "id": site.id,
+                    "site_name": site.site_name,
+                    "address": site.address,
+                    "lat": float(site.lat),
+                    "lng": float(site.lng),
+                    "radius_meters": site.radius_meters,
+                    "created_at": site.created_at.isoformat(),
+                },
+            },
+            status=201,
+        )
+
+    return JsonResponse({"ok": False, "error": "Method not allowed."}, status=405)
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_site_delete_view(request, pk):
+    site = get_object_or_404(ConstructionSite, pk=pk, owner=request.user)
+    site.is_active = False
+    site.save(update_fields=["is_active"])
+    security_logger.info("Construction site deactivated id=%s owner=%s", site.id, request.user.id)
+    return JsonResponse({"ok": True})
+
+
+@never_cache
+@_api_login_required
+@require_GET
+def api_site_check_view(request):
+    try:
+        lat = float(request.GET.get("lat", ""))
+        lng = float(request.GET.get("lng", ""))
+    except (TypeError, ValueError):
+        return JsonResponse({"ok": False, "error": "Valid lat and lng parameters are required."}, status=400)
+
+    site, dist_m = find_matching_protected_site(lat, lng)
+    if site is None:
+        return JsonResponse({"ok": True, "protected": False, "requires_pin": False})
+
+    is_owner = site.owner_id == request.user.id
+    return JsonResponse(
+        {
+            "ok": True,
+            "protected": True,
+            "is_owner": is_owner,
+            "requires_pin": not is_owner,
+            "site_name": site.site_name,
+            "distance_meters": round(dist_m) if dist_m is not None else 0,
         }
     )
 

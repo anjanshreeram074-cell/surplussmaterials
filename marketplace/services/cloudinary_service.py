@@ -105,38 +105,32 @@ def validate_uploaded_images(files, existing_count: int = 0, expected_category: 
     return file_list
 
 
-def upload_material_image(uploaded_file) -> str:
-    """Upload a validated image file to Cloudinary (or local media in DEBUG when unconfigured)."""
+def upload_material_image(uploaded_file, watermark_text: str | None = None) -> str:
+    """Strip EXIF/GPS, optionally watermark, and upload a validated image to Cloudinary or local media."""
+    from marketplace.services.site_security import sanitize_and_watermark_image
+
+    clean_bytes, _save_fmt, ext = sanitize_and_watermark_image(
+        uploaded_file,
+        watermark_text=watermark_text,
+    )
+
     cloud_name = getattr(settings, "CLOUDINARY_CLOUD_NAME", "")
     api_key = getattr(settings, "CLOUDINARY_API_KEY", "")
     api_secret = getattr(settings, "CLOUDINARY_API_SECRET", "")
     if not (cloud_name and api_key and api_secret):
         if getattr(settings, "DEBUG", False):
-            format_ext_map = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
             media_dir = Path(settings.MEDIA_ROOT) / "materials"
             media_dir.mkdir(parents=True, exist_ok=True)
-            uploaded_file.seek(0)
-            with Image.open(uploaded_file) as img:
-                img_format = (img.format or "JPEG").upper()
-                ext = format_ext_map.get(img_format, ".jpg")
-                save_fmt = img_format if img_format in format_ext_map else "JPEG"
-                # Re-encode pixel data without EXIF/GPS metadata.
-                clean_img = Image.new(
-                    "RGBA" if (save_fmt in ("PNG", "WEBP") and img.mode in ("RGBA", "LA", "P")) else "RGB",
-                    img.size,
-                )
-                clean_img.paste(img.convert(clean_img.mode))
-                filename = f"{uuid.uuid4().hex}{ext}"
-                clean_img.save(media_dir / filename, format=save_fmt)
+            filename = f"{uuid.uuid4().hex}{ext}"
+            (media_dir / filename).write_bytes(clean_bytes)
             return f"{settings.MEDIA_URL}materials/{filename}"
         raise RuntimeError(
             "Cloudinary credentials are not configured. Set CLOUDINARY_CLOUD_NAME, "
             "CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in .env."
         )
 
-    uploaded_file.seek(0)
     result = cloudinary.uploader.upload(
-        uploaded_file,
+        io.BytesIO(clean_bytes),
         folder="buildback/materials",
         resource_type="image",
         transformation=[{"quality": "auto", "fetch_format": "auto"}],
