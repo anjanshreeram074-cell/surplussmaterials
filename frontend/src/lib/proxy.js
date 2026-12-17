@@ -16,12 +16,19 @@ const FORWARDED_REQUEST_HEADERS = [
   "accept-language",
   "content-type",
   "cookie",
-  "origin",
-  "referer",
   "user-agent",
   "x-csrftoken",
   "x-requested-with",
 ];
+
+function isSameFrontendOrigin(headerValue, expectedHost) {
+  if (!headerValue || !expectedHost) return true;
+  try {
+    return new URL(headerValue).host.toLowerCase() === expectedHost.toLowerCase();
+  } catch {
+    return false;
+  }
+}
 
 export async function proxyToBackend(request) {
   const backendOrigin = resolveBackendOrigin();
@@ -36,6 +43,29 @@ export async function proxyToBackend(request) {
   }
 
   const url = new URL(request.url);
+  const method = request.method.toUpperCase();
+  const requestHost =
+    (request.headers.get("x-forwarded-host") || request.headers.get("host") || url.host)
+      .split(",")[0]
+      .trim();
+
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const reqOrigin = request.headers.get("origin");
+    const reqReferer = request.headers.get("referer");
+    if (reqOrigin && !isSameFrontendOrigin(reqOrigin, requestHost)) {
+      return Response.json(
+        { ok: false, error: "Cross-origin request rejected." },
+        { status: 403 }
+      );
+    }
+    if (!reqOrigin && reqReferer && !isSameFrontendOrigin(reqReferer, requestHost)) {
+      return Response.json(
+        { ok: false, error: "Cross-origin referer rejected." },
+        { status: 403 }
+      );
+    }
+  }
+
   const targetUrl = `${backendOrigin}${url.pathname}${url.search}`;
 
   const headers = new Headers();
@@ -44,18 +74,21 @@ export async function proxyToBackend(request) {
     if (val) headers.set(name, val);
   }
 
+  // Forward verified same-origin browser requests to Django with backendOrigin
+  // as Origin/Referer so CSRF token cookie checks succeed across split deploys.
+  headers.set("origin", backendOrigin);
+  headers.set("referer", `${backendOrigin}${url.pathname}`);
+
   const clientIp =
     request.headers.get("x-forwarded-for") ||
     request.headers.get("x-real-ip") ||
     "";
   if (clientIp) headers.set("x-forwarded-for", clientIp);
 
-  const hostHeader = request.headers.get("host");
-  if (hostHeader) headers.set("x-forwarded-host", hostHeader);
+  if (requestHost) headers.set("x-forwarded-host", requestHost);
   const protoHeader = request.headers.get("x-forwarded-proto") || url.protocol.replace(":", "");
   if (protoHeader) headers.set("x-forwarded-proto", protoHeader);
 
-  const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
   const body = hasBody ? await request.arrayBuffer() : undefined;
 

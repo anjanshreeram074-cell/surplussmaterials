@@ -24,12 +24,26 @@ export async function apiFetch(path, options = {}) {
     headers.set("Content-Type", "application/json");
   }
 
-  const resp = await fetch(path, {
+  let resp = await fetch(path, {
     ...options,
     method,
     headers,
     credentials: "include",
   });
+
+  if (resp.status === 403 && method !== "GET" && method !== "HEAD") {
+    await fetch("/api/auth/csrf/", { credentials: "include" });
+    const freshToken = getCsrfToken();
+    if (freshToken) {
+      headers.set("X-CSRFToken", freshToken);
+      resp = await fetch(path, {
+        ...options,
+        method,
+        headers,
+        credentials: "include",
+      });
+    }
+  }
 
   let data;
   try {
