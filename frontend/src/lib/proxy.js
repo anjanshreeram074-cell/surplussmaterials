@@ -130,6 +130,7 @@ export async function proxyToBackend(request) {
   }
 
   const respBody = method === "HEAD" ? null : await upstream.arrayBuffer();
+  const contentType = outHeaders.get("content-type") || "";
   const mapsFallback = (
     process.env.GOOGLE_MAPS_API_KEY ||
     process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
