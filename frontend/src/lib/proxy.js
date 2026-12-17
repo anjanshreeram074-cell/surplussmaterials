@@ -130,6 +130,32 @@ export async function proxyToBackend(request) {
   }
 
   const respBody = method === "HEAD" ? null : await upstream.arrayBuffer();
+  const mapsFallback = (
+    process.env.GOOGLE_MAPS_API_KEY ||
+    process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY ||
+    ""
+  ).trim();
+  if (
+    mapsFallback &&
+    respBody &&
+    (url.pathname === "/api/auth/me/" || url.pathname === "/api/auth/csrf/") &&
+    (contentType || "").includes("application/json")
+  ) {
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(respBody));
+      if (parsed?.config && !parsed.config.google_maps_api_key) {
+        parsed.config.google_maps_api_key = mapsFallback;
+        outHeaders.delete("content-length");
+        return Response.json(parsed, {
+          status: upstream.status,
+          headers: outHeaders,
+        });
+      }
+    } catch {
+      // Fall through to raw upstream response if JSON parsing fails.
+    }
+  }
+
   return new Response(respBody, {
     status: upstream.status,
     headers: outHeaders,

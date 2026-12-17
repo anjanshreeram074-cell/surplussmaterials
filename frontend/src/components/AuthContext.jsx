@@ -4,6 +4,15 @@ import { createContext, useCallback, useContext, useEffect, useState } from "rea
 import { apiFetch } from "@/lib/api";
 
 const AuthContext = createContext(null);
+const ENV_MAPS_KEY = process.env.NEXT_PUBLIC_GOOGLE_MAPS_API_KEY || "";
+
+function mergeServerConfig(prev, incoming) {
+  return {
+    ...prev,
+    ...incoming,
+    google_maps_api_key: incoming?.google_maps_api_key || ENV_MAPS_KEY || prev.google_maps_api_key || "",
+  };
+}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
@@ -11,7 +20,7 @@ export function AuthProvider({ children }) {
   const [config, setConfig] = useState({
     currency_symbol: "₹",
     search_radius_km: 20,
-    google_maps_api_key: "",
+    google_maps_api_key: ENV_MAPS_KEY,
     default_location: { lat: 12.9716, lng: 77.5946, address: "Bengaluru, Karnataka" },
     contact_email: "hello@buildback.local",
     contact_phone: "+91 98765 43210",
@@ -23,7 +32,7 @@ export function AuthProvider({ children }) {
     try {
       const res = await apiFetch("/api/auth/me/");
       if (res.data?.config) {
-        setConfig((prev) => ({ ...prev, ...res.data.config }));
+        setConfig((prev) => mergeServerConfig(prev, res.data.config));
       }
       if (res.ok && res.data.user) {
         setUser(res.data.user);
@@ -45,7 +54,7 @@ export function AuthProvider({ children }) {
       .then((res) => {
         if (!active) return;
         if (res.data?.config) {
-          setConfig((prev) => ({ ...prev, ...res.data.config }));
+          setConfig((prev) => mergeServerConfig(prev, res.data.config));
         }
         if (res.ok && res.data.user) {
           setUser(res.data.user);
