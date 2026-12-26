@@ -1,4 +1,7 @@
+import hashlib
 import json
+import secrets
+from datetime import timedelta
 from decimal import Decimal
 from functools import wraps
 from urllib.parse import urlparse
@@ -8,6 +11,7 @@ from django.contrib.auth import login, logout
 from django.contrib.auth.forms import PasswordResetForm, SetPasswordForm
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
+from django.core.mail import send_mail
 from django.core.paginator import Paginator
 from django.db import DatabaseError, connection, transaction
 from django.db.models import Avg, Count, F, FloatField, Sum
@@ -24,10 +28,12 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .forms import (
     ConstructionSiteForm,
+    EmailOtpVerifyForm,
     ListingReportForm,
     LoginForm,
     MaterialForm,
     MaterialPurchaseForm,
+    OwnerApprovalDecisionForm,
     RegisterForm,
     RoleChoiceForm,
     SiteDisputeForm,
@@ -35,11 +41,13 @@ from .forms import (
 )
 from .models import (
     ConstructionSite,
+    EmailVerificationCode,
     ListingReport,
     Location,
     Material,
     MaterialImage,
     MaterialPurchase,
+    OwnerApprovalRequest,
     SiteDispute,
     User,
 )
@@ -52,15 +60,18 @@ from .security import (
     security_logger,
 )
 from .services.calculator import VEHICLE_DEFAULTS
-from .services.cloudinary_service import upload_material_image, validate_uploaded_images
+from .services.cloudinary_service import upload_material_image, validate_image_file, validate_uploaded_images
 from .services.distance import get_road_distance, haversine_km
+from .services.email_validation import generate_email_otp_code, validate_real_email_address
 from .services.search import resolve_buyer_location, search_materials
 from .services.site_security import (
     check_duplicate_third_party_images,
     find_matching_protected_site,
     find_overlapping_site,
+    issue_verification_challenge,
     obfuscate_site_coordinates,
     verify_site_upload_authorization,
+    verify_verification_challenge,
 )
 from .views import CATEGORY_META, _greeting_for_hour, _serialize_vehicle_defaults, calculator_estimate_view
 
@@ -94,7 +105,39 @@ def _serialize_user(user: User) -> dict:
         "role_display": user.get_role_display(),
         "is_seller": user.is_seller,
         "is_buyer": user.is_buyer,
+        "is_email_verified": bool(user.is_email_verified),
     }
+
+
+def _issue_and_send_email_otp(user: User) -> str:
+    raw_code = generate_email_otp_code()
+    EmailVerificationCode.objects.filter(user=user, is_used=False).update(is_used=True)
+    otp = EmailVerificationCode(
+        user=user,
+        expires_at=timezone.now() + timedelta(minutes=10),
+    )
+    otp.set_code(raw_code)
+    otp.save()
+    send_mail(
+        subject="BuildBack Email Verification Code",
+        message=(
+            f"Hi {user.name},\n\n"
+            f"Your BuildBack verification code is: {raw_code}\n\n"
+            "This code expires in 10 minutes. Enter it to verify your email address before listing materials."
+        ),
+        from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "BuildBack <no-reply@buildback.local>"),
+        recipient_list=[user.email],
+        fail_silently=False,
+    )
+    return raw_code
+
+
+def _frontend_base_url(request) -> str:
+    frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000").strip().rstrip("/")
+    if "://" not in frontend_url:
+        scheme = "https" if request.is_secure() else "http"
+        return f"{scheme}://{frontend_url}"
+    return frontend_url
 
 
 def _serialize_material_item(
@@ -142,8 +185,14 @@ def _serialize_material_item(
         "site_name": mat.site_name,
         "uploader_role": mat.uploader_role,
         "uploader_role_display": mat.get_uploader_role_display(),
+        "location_context": mat.location_context,
+        "location_context_display": mat.get_location_context_display(),
+        "is_direct_owner": bool(mat.is_direct_owner),
+        "owner_verified": bool(mat.owner_verified),
+        "owner_proof_type": mat.owner_proof_type,
         "site_pin_verified": bool(mat.site_pin_verified),
         "is_under_review": mat.status == Material.STATUS_UNDER_REVIEW,
+        "is_pending_owner": mat.status == Material.STATUS_PENDING_OWNER,
         "created_at": mat.created_at.isoformat(),
         "display_image_url": mat.display_image_url,
         "images": [{"id": img.id, "url": img.display_url, "position": img.position} for img in mat.images.all()],
@@ -321,11 +370,131 @@ def api_register_view(request):
     form = RegisterForm(data=payload)
     if form.is_valid():
         user = form.save()
+        _issue_and_send_email_otp(user)
         login(request, user)
         security_logger.info("API user registered id=%s ip=%s", user.id, ip)
-        return JsonResponse({"ok": True, "user": _serialize_user(user), "next": "/choose-role"}, status=201)
+        return JsonResponse(
+            {
+                "ok": True,
+                "user": _serialize_user(user),
+                "requires_email_verification": True,
+                "next": "/verify-email",
+            },
+            status=201,
+        )
 
     return JsonResponse({"ok": False, "error": "Please fix the highlighted errors.", "errors": form.errors}, status=400)
+
+
+@never_cache
+@require_POST
+def api_check_email_view(request):
+    ip = get_client_ip(request)
+    if hit_rate_limit("check_email", f"ip:{ip}", limit=15, window_seconds=60):
+        return JsonResponse(
+            {"ok": False, "error": "Too many email checks. Please wait a minute."},
+            status=429,
+        )
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    raw_email = str(payload.get("email") or "").strip()
+    try:
+        clean_email = validate_real_email_address(raw_email)
+    except ValidationError as exc:
+        return JsonResponse(
+            {
+                "ok": False,
+                "valid": False,
+                "exists": False,
+                "error": exc.messages[0],
+            },
+            status=400,
+        )
+
+    exists = User.objects.filter(email__iexact=clean_email).exists()
+    return JsonResponse(
+        {
+            "ok": True,
+            "valid": True,
+            "email": clean_email,
+            "exists": exists,
+            "available": not exists,
+            "message": (
+                "An account with this email already exists."
+                if exists
+                else "Valid email domain — ready for verification code."
+            ),
+        }
+    )
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_send_email_otp_view(request):
+    if request.user.is_email_verified:
+        return JsonResponse({"ok": True, "already_verified": True, "user": _serialize_user(request.user)})
+
+    ip = get_client_ip(request)
+    if hit_rate_limit("email_otp_send_user", f"user:{request.user.id}", limit=3, window_seconds=600) or hit_rate_limit(
+        "email_otp_send_ip", f"ip:{ip}", limit=8, window_seconds=600
+    ):
+        return JsonResponse(
+            {"ok": False, "error": "Too many verification code requests. Please wait 10 minutes."},
+            status=429,
+        )
+
+    _issue_and_send_email_otp(request.user)
+    security_logger.info("Email verification OTP sent user=%s ip=%s", request.user.id, ip)
+    return JsonResponse({"ok": True, "message": f"Verification code sent to {request.user.email}."})
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_verify_email_otp_view(request):
+    if request.user.is_email_verified:
+        return JsonResponse({"ok": True, "user": _serialize_user(request.user)})
+
+    ip = get_client_ip(request)
+    user_key = f"user:{request.user.id}"
+    ip_key = f"ip:{ip}"
+    if is_rate_limited("email_otp_verify_user", user_key, limit=5) or is_rate_limited(
+        "email_otp_verify_ip", ip_key, limit=15
+    ):
+        return JsonResponse(
+            {"ok": False, "error": "Too many wrong verification codes. Please wait 10 minutes."},
+            status=429,
+        )
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    form = EmailOtpVerifyForm(data={"code": str(payload.get("code") or "")})
+    if not form.is_valid():
+        record_failure("email_otp_verify_user", user_key, window_seconds=600)
+        record_failure("email_otp_verify_ip", ip_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Enter a valid 6-digit code."}, status=400)
+
+    code = form.cleaned_data["code"]
+    otp = EmailVerificationCode.objects.filter(user=request.user, is_used=False).order_by("-created_at").first()
+    if otp is None or not otp.check_code(code):
+        record_failure("email_otp_verify_user", user_key, window_seconds=600)
+        record_failure("email_otp_verify_ip", ip_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Invalid or expired verification code."}, status=400)
+
+    otp.is_used = True
+    otp.save(update_fields=["is_used"])
+    request.user.is_email_verified = True
+    request.user.save(update_fields=["is_email_verified"])
+    clear_rate_limit("email_otp_verify_user", user_key)
+    clear_rate_limit("email_otp_verify_ip", ip_key)
+    security_logger.info("Email verified user=%s ip=%s", request.user.id, ip)
+    return JsonResponse({"ok": True, "user": _serialize_user(request.user)})
 
 
 @never_cache
@@ -381,6 +550,14 @@ def api_forgot_password_view(request):
             status=429,
         )
 
+    raw_email = (payload.get("email") or "").strip().lower()
+    if raw_email and hit_rate_limit("pwd_reset_email", f"email:{raw_email}", limit=5, window_seconds=900):
+        security_logger.warning("API password reset per-email rate limit exceeded email=%s ip=%s", raw_email, ip)
+        return JsonResponse(
+            {"ok": False, "error": "Too many reset requests for this email. Please wait 15 minutes."},
+            status=429,
+        )
+
     form = PasswordResetForm(data={"email": (payload.get("email") or "").strip()})
     if form.is_valid():
         email = form.cleaned_data["email"].strip().lower()
@@ -409,8 +586,18 @@ def api_reset_password_confirm_view(request):
     if payload is None:
         return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
 
+    ip = get_client_ip(request)
     uidb64 = str(payload.get("uidb64") or "")
     token = str(payload.get("token") or "")
+    ip_key = f"ip:{ip}"
+    uid_key = f"{ip}:{uidb64[:48]}"
+    if is_rate_limited("pwd_confirm_ip", ip_key, limit=10) or is_rate_limited("pwd_confirm_uid", uid_key, limit=5):
+        security_logger.warning("API password reset confirm rate limit exceeded ip=%s", ip)
+        return JsonResponse(
+            {"ok": False, "error": "Too many password reset attempts. Please wait 10 minutes and try again."},
+            status=429,
+        )
+
     try:
         uid = force_str(urlsafe_base64_decode(uidb64))
         user = User.objects.get(pk=uid)
@@ -418,6 +605,8 @@ def api_reset_password_confirm_view(request):
         user = None
 
     if user is None or not default_token_generator.check_token(user, token):
+        record_failure("pwd_confirm_ip", ip_key, window_seconds=600)
+        record_failure("pwd_confirm_uid", uid_key, window_seconds=600)
         return JsonResponse({"ok": False, "error": "Reset link is invalid or expired."}, status=400)
 
     form = SetPasswordForm(
@@ -429,9 +618,13 @@ def api_reset_password_confirm_view(request):
     )
     if form.is_valid():
         form.save()
-        security_logger.info("API password reset completed user=%s ip=%s", user.id, get_client_ip(request))
+        clear_rate_limit("pwd_confirm_ip", ip_key)
+        clear_rate_limit("pwd_confirm_uid", uid_key)
+        security_logger.info("API password reset completed user=%s ip=%s", user.id, ip)
         return JsonResponse({"ok": True})
 
+    record_failure("pwd_confirm_ip", ip_key, window_seconds=600)
+    record_failure("pwd_confirm_uid", uid_key, window_seconds=600)
     return JsonResponse({"ok": False, "error": "Please fix the password errors.", "errors": form.errors}, status=400)
 
 
@@ -639,6 +832,15 @@ def api_materials_collection_view(request):
                 },
                 status=403,
             )
+        if not request.user.is_email_verified:
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "error": "Verify your email address first before publishing material listings.",
+                    "requires_email_verification": True,
+                },
+                status=403,
+            )
         if hit_rate_limit("sell_write", f"user:{request.user.id}", limit=20, window_seconds=600):
             return JsonResponse({"ok": False, "error": "Too many listing submissions. Please wait a few minutes."}, status=429)
 
@@ -657,18 +859,59 @@ def api_materials_collection_view(request):
             valid_files = []
             image_errors = list(exc.messages)
 
+        proof_file = request.FILES.get("proof_image")
+        validated_proof = None
+        if proof_file:
+            try:
+                validate_image_file(proof_file)
+                validated_proof = proof_file
+            except ValidationError as exc:
+                image_errors.extend(exc.messages)
+
         if form.is_valid() and not image_errors:
+            is_direct_owner = form.cleaned_data.get("owner_claim", "direct_owner") != "on_behalf"
+            location_context = form.cleaned_data.get("location_context", Material.CONTEXT_SITE)
+            owner_email = form.cleaned_data.get("property_owner_email", "").strip().lower()
+
+            if not is_direct_owner and owner_email == request.user.email.lower():
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "error": "Real owner email must differ from your own account email when listing on someone else's behalf.",
+                        "errors": {"property_owner_email": ["Enter the actual property or site owner's email."]},
+                    },
+                    status=400,
+                )
+
+            if is_direct_owner and location_context == Material.CONTEXT_HOUSE:
+                proof_type = (form.cleaned_data.get("owner_proof_type") or "").strip()
+                challenge_code = (form.cleaned_data.get("verification_code") or "").strip().upper()
+                house_errors = {}
+                if not proof_type:
+                    house_errors["owner_proof_type"] = ["Select an ownership proof type for inside-house uploads."]
+                if not validated_proof:
+                    house_errors["proof_image"] = ["Upload a clear photo of your ownership bill/authorization with the live verification code."]
+                if not verify_verification_challenge(request.user.id, challenge_code):
+                    house_errors["verification_code"] = ["Enter the active live challenge code (BB-XXXX) shown on your Upload page."]
+                if house_errors:
+                    first_err = next(iter(house_errors.values()))[0]
+                    return JsonResponse({"ok": False, "error": first_err, "errors": house_errors}, status=400)
+
+            ip = get_client_ip(request)
             try:
                 matched_site, pin_verified = verify_site_upload_authorization(
                     user=request.user,
                     lat=float(form.cleaned_data["lat"]),
                     lng=float(form.cleaned_data["lng"]),
                     site_pin=form.cleaned_data.get("site_authorization_pin", ""),
+                    ip=ip,
                 )
             except ValidationError as exc:
+                status_code = 429 if getattr(exc, "code", None) == "rate_limited" else 403
                 security_logger.warning(
-                    "Blocked unauthorized protected-site upload user=%s lat=%s lng=%s",
+                    "Blocked unauthorized protected-site upload user=%s status=%s lat=%s lng=%s",
                     request.user.id,
+                    status_code,
                     form.cleaned_data["lat"],
                     form.cleaned_data["lng"],
                 )
@@ -678,7 +921,7 @@ def api_materials_collection_view(request):
                         "error": exc.messages[0],
                         "errors": {"site_authorization_pin": exc.messages},
                     },
-                    status=403,
+                    status=status_code,
                 )
 
             watermark_label = f"BuildBack • Seller #{request.user.id}"
@@ -687,14 +930,28 @@ def api_materials_collection_view(request):
                     upload_material_image(f, watermark_text=watermark_label)
                     for f in valid_files
                 ]
+                owner_proof_url = (
+                    upload_material_image(validated_proof, watermark_text=f"BuildBack Proof • Seller #{request.user.id}")
+                    if validated_proof
+                    else ""
+                )
             except Exception as exc:
                 return JsonResponse({"ok": False, "error": str(exc)}, status=400)
 
+            raw_approval_token = ""
             with transaction.atomic():
                 material = form.save(commit=False)
                 material.seller = request.user
                 material.site = matched_site
                 material.site_pin_verified = pin_verified
+                material.is_direct_owner = is_direct_owner
+                material.owner_proof_url = owner_proof_url
+                if is_direct_owner:
+                    material.owner_verified = bool(pin_verified or (location_context == Material.CONTEXT_HOUSE and owner_proof_url))
+                    material.status = Material.STATUS_AVAILABLE
+                else:
+                    material.owner_verified = False
+                    material.status = Material.STATUS_PENDING_OWNER
                 if matched_site and not material.site_name:
                     material.site_name = matched_site.site_name
                 material.save()
@@ -718,8 +975,56 @@ def api_materials_collection_view(request):
                         "address": form.cleaned_data.get("address", "").strip(),
                     },
                 )
-            security_logger.info("API material created id=%s seller=%s site_verified=%s", material.id, request.user.id, pin_verified)
-            return JsonResponse({"ok": True, "material": _serialize_material_item(material, loc)}, status=201)
+
+                if not is_direct_owner:
+                    raw_approval_token = secrets.token_urlsafe(32)
+                    token_hash = hashlib.sha256(raw_approval_token.encode("utf-8")).hexdigest()
+                    OwnerApprovalRequest.objects.create(
+                        material=material,
+                        owner_name=form.cleaned_data["property_owner_name"],
+                        owner_email=owner_email,
+                        owner_phone=form.cleaned_data["property_owner_phone"],
+                        token_hash=token_hash,
+                        expires_at=timezone.now() + timedelta(hours=48),
+                    )
+
+            if not is_direct_owner and raw_approval_token:
+                approval_link = f"{_frontend_base_url(request)}/owner-approval/{raw_approval_token}"
+                send_mail(
+                    subject=f"BuildBack Owner Approval Needed: {material.name}",
+                    message=(
+                        f"Hello {material.property_owner_name},\n\n"
+                        f"{request.user.name} ({request.user.email}, {request.user.phone}) photographed and submitted leftover material "
+                        f'"{material.name}" ({material.quantity} {material.unit}) on your behalf.\n\n'
+                        f"This listing is currently HIDDEN from buyers until you approve or reject it.\n"
+                        f"Review photos and approve or report as unauthorized here:\n{approval_link}\n\n"
+                        "This approval link expires in 48 hours."
+                    ),
+                    from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "BuildBack <no-reply@buildback.local>"),
+                    recipient_list=[owner_email],
+                    fail_silently=False,
+                )
+
+            security_logger.info(
+                "API material created id=%s seller=%s status=%s site_verified=%s",
+                material.id,
+                request.user.id,
+                material.status,
+                pin_verified,
+            )
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "pending_owner_approval": material.status == Material.STATUS_PENDING_OWNER,
+                    "message": (
+                        f"Listing saved privately and sent to {material.property_owner_name} ({owner_email}) for owner approval before going live."
+                        if material.status == Material.STATUS_PENDING_OWNER
+                        else "Material listing published."
+                    ),
+                    "material": _serialize_material_item(material, loc),
+                },
+                status=201,
+            )
 
         return JsonResponse(
             {
@@ -742,6 +1047,12 @@ def api_material_detail_view(request, pk):
         Material.objects.select_related("seller").prefetch_related("images"),
         pk=pk,
     )
+    if (
+        material.status == Material.STATUS_PENDING_OWNER
+        and material.seller_id != request.user.id
+        and not request.user.is_staff
+    ):
+        return JsonResponse({"ok": False, "error": "Listing not found."}, status=404)
     mat_location = material.get_location()
     buyer_loc = resolve_buyer_location(
         request,
@@ -833,12 +1144,15 @@ def api_material_edit_view(request, pk):
                 lat=float(form.cleaned_data["lat"]),
                 lng=float(form.cleaned_data["lng"]),
                 site_pin=form.cleaned_data.get("site_authorization_pin", ""),
+                ip=get_client_ip(request),
             )
         except ValidationError as exc:
+            status_code = 429 if getattr(exc, "code", None) == "rate_limited" else 403
             security_logger.warning(
-                "Blocked unauthorized protected-site edit user=%s material=%s",
+                "Blocked unauthorized protected-site edit user=%s material=%s status=%s",
                 request.user.id,
                 material.id,
+                status_code,
             )
             return JsonResponse(
                 {
@@ -846,7 +1160,7 @@ def api_material_edit_view(request, pk):
                     "error": exc.messages[0],
                     "errors": {"site_authorization_pin": exc.messages},
                 },
-                status=403,
+                status=status_code,
             )
 
         watermark_label = f"BuildBack • Seller #{request.user.id}"
@@ -1056,7 +1370,13 @@ def api_material_delete_view(request, pk):
 @require_GET
 def api_my_listings_view(request):
     status_filter = request.GET.get("status", "all").strip().lower()
-    if status_filter not in ("all", Material.STATUS_AVAILABLE, Material.STATUS_SOLD, Material.STATUS_UNDER_REVIEW):
+    if status_filter not in (
+        "all",
+        Material.STATUS_AVAILABLE,
+        Material.STATUS_SOLD,
+        Material.STATUS_UNDER_REVIEW,
+        Material.STATUS_PENDING_OWNER,
+    ):
         status_filter = "all"
 
     all_qs = Material.objects.filter(seller=request.user)
@@ -1064,6 +1384,7 @@ def api_my_listings_view(request):
     active_count = active_qs.count()
     sold_count = all_qs.filter(status=Material.STATUS_SOLD).count()
     review_count = all_qs.filter(status=Material.STATUS_UNDER_REVIEW).count()
+    pending_owner_count = all_qs.filter(status=Material.STATUS_PENDING_OWNER).count()
     active_value = float(active_qs.aggregate(total=Sum("selling_price"))["total"] or 0)
     avg_discount_data = all_qs.filter(original_price__gt=0).aggregate(
         avg_pct=Avg(Cast((F("original_price") - F("selling_price")) * 100.0 / F("original_price"), FloatField()))
@@ -1097,10 +1418,11 @@ def api_my_listings_view(request):
             "ok": True,
             "status_filter": status_filter,
             "dashboard": {
-                "total_count": active_count + sold_count + review_count,
+                "total_count": active_count + sold_count + review_count + pending_owner_count,
                 "active_count": active_count,
                 "sold_count": sold_count,
                 "review_count": review_count,
+                "pending_owner_count": pending_owner_count,
                 "active_value": active_value,
                 "avg_discount": max(0, avg_discount),
                 "unacknowledged_sales_count": unacknowledged_sales_count,
@@ -1224,6 +1546,15 @@ def api_sites_collection_view(request):
         if not request.user.is_seller:
             return JsonResponse(
                 {"ok": False, "error": "Only Seller accounts can register protected construction sites."},
+                status=403,
+            )
+        if not request.user.is_email_verified:
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "error": "Verify your email address first before registering a protected construction site.",
+                    "requires_email_verification": True,
+                },
                 status=403,
             )
         payload = _parse_json_body(request)
@@ -1388,3 +1719,110 @@ def api_site_check_view(request):
 @require_POST
 def api_calculator_estimate_view(request):
     return calculator_estimate_view(request)
+
+
+@never_cache
+@_api_login_required
+@require_GET
+def api_verification_challenge_view(request):
+    code = issue_verification_challenge(request.user.id)
+    return JsonResponse({"ok": True, "challenge_code": code, "expires_in_seconds": 7200})
+
+
+@never_cache
+def api_owner_approval_view(request, token):
+    ip = get_client_ip(request)
+    token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    if hit_rate_limit("owner_approval_ip", f"ip:{ip}", limit=20, window_seconds=600) or hit_rate_limit(
+        "owner_approval_tok", f"tok:{token_hash}", limit=10, window_seconds=600
+    ):
+        return JsonResponse(
+            {"ok": False, "error": "Too many approval requests. Please wait a few minutes and try again."},
+            status=429,
+        )
+
+    approval = get_object_or_404(
+        OwnerApprovalRequest.objects.select_related("material", "material__seller").prefetch_related("material__images"),
+        token_hash=token_hash,
+    )
+    material = approval.material
+    loc = material.get_location()
+    is_expired = approval.expires_at <= timezone.now()
+
+    if request.method == "GET":
+        return JsonResponse(
+            {
+                "ok": True,
+                "approval": {
+                    "status": approval.status,
+                    "status_display": approval.get_status_display(),
+                    "is_expired": is_expired,
+                    "owner_name": approval.owner_name,
+                    "owner_email": approval.owner_email,
+                    "decision_note": approval.decision_note,
+                    "expires_at": approval.expires_at.isoformat(),
+                    "decided_at": approval.decided_at.isoformat() if approval.decided_at else None,
+                    "uploader": {
+                        "name": material.seller.name,
+                        "email": material.seller.email,
+                        "phone": material.seller.phone,
+                    },
+                    "material": _serialize_material_item(material, loc, include_contact=False),
+                },
+            }
+        )
+
+    if request.method == "POST":
+        if approval.status != OwnerApprovalRequest.STATUS_PENDING:
+            return JsonResponse(
+                {"ok": False, "error": f"This request has already been {approval.get_status_display().lower()}."},
+                status=409,
+            )
+        if is_expired:
+            return JsonResponse({"ok": False, "error": "This owner approval link has expired."}, status=410)
+
+        payload = _parse_json_body(request)
+        if payload is None:
+            return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+        form = OwnerApprovalDecisionForm(data=payload)
+        if not form.is_valid():
+            first_err = next(iter(form.errors.values()))[0] if form.errors else "Choose approve or reject."
+            return JsonResponse({"ok": False, "error": first_err, "errors": form.errors}, status=400)
+
+        decision = form.cleaned_data["decision"]
+        note = form.cleaned_data.get("decision_note", "")
+        now = timezone.now()
+
+        with transaction.atomic():
+            if decision == "approve":
+                approval.status = OwnerApprovalRequest.STATUS_APPROVED
+                approval.decision_note = note
+                approval.decided_at = now
+                approval.save(update_fields=["status", "decision_note", "decided_at"])
+                material.status = Material.STATUS_AVAILABLE
+                material.owner_verified = True
+                material.save(update_fields=["status", "owner_verified"])
+                security_logger.info("Owner approved material=%s approval=%s", material.id, approval.id)
+                msg = "Listing approved and published on BuildBack."
+            else:
+                approval.status = OwnerApprovalRequest.STATUS_REJECTED
+                approval.decision_note = note
+                approval.decided_at = now
+                approval.save(update_fields=["status", "decision_note", "decided_at"])
+                material.status = Material.STATUS_UNDER_REVIEW
+                material.owner_verified = False
+                material.save(update_fields=["status", "owner_verified"])
+                security_logger.warning("Owner rejected unauthorized material=%s approval=%s", material.id, approval.id)
+                msg = "Unauthorized upload rejected. The listing stays hidden and flagged for review."
+
+        return JsonResponse(
+            {
+                "ok": True,
+                "status": approval.status,
+                "material_status": material.status,
+                "message": msg,
+            }
+        )
+
+    return JsonResponse({"ok": False, "error": "Method not allowed."}, status=405)

@@ -1,12 +1,15 @@
 import hashlib
 import io
 import math
+import secrets
 from decimal import Decimal
 
+from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from PIL import Image, ImageDraw, ImageFont
 
 from marketplace.models import ConstructionSite, MaterialImage
+from marketplace.security import clear_rate_limit, is_rate_limited, record_failure
 from marketplace.services.distance import bounding_box, haversine_km
 
 UNIFORM_HASHES = {"0" * 16, "f" * 16}
@@ -66,8 +69,8 @@ def find_overlapping_site(*, lat: float, lng: float, radius_meters: int, exclude
     return None
 
 
-def verify_site_upload_authorization(*, user, lat: float, lng: float, site_pin: str = ""):
-    """Enforce site-owner PIN protection if (lat, lng) falls inside a registered ConstructionSite."""
+def verify_site_upload_authorization(*, user, lat: float, lng: float, site_pin: str = "", ip: str = ""):
+    """Enforce site-owner PIN protection with brute-force rate limiting."""
     site, _dist_m = find_matching_protected_site(lat, lng, user=user)
     if site is None:
         return None, False
@@ -75,13 +78,45 @@ def verify_site_upload_authorization(*, user, lat: float, lng: float, site_pin: 
     if site.owner_id == user.id:
         return site, True
 
+    user_key = f"{user.id}:{site.id}"
+    ip_key = f"{ip or 'unknown'}:{site.id}"
+    if is_rate_limited("site_pin_user", user_key, limit=5) or is_rate_limited("site_pin_ip", ip_key, limit=10):
+        raise ValidationError(
+            "Too many wrong Site Authorization PIN attempts. Please wait 10 minutes before trying again.",
+            code="rate_limited",
+        )
+
     if site.check_pin((site_pin or "").strip()):
+        clear_rate_limit("site_pin_user", user_key)
+        clear_rate_limit("site_pin_ip", ip_key)
         return site, True
+
+    if (site_pin or "").strip():
+        record_failure("site_pin_user", user_key, window_seconds=600)
+        record_failure("site_pin_ip", ip_key, window_seconds=600)
 
     raise ValidationError(
         f'This pickup pin falls inside the protected construction site "{site.site_name}". '
         "Enter the owner's Site Authorization PIN or ask the site owner to publish this listing."
     )
+
+
+def issue_verification_challenge(user_id: int) -> str:
+    """Issue a 2-hour per-user verification code to include in inside-house/site proof photos."""
+    cache_key = f"owner_challenge:{user_id}"
+    existing = cache.get(cache_key)
+    if existing:
+        return existing
+    code = f"BB-{secrets.randbelow(9000) + 1000}"
+    cache.set(cache_key, code, timeout=7200)
+    return code
+
+
+def verify_verification_challenge(user_id: int, submitted_code: str) -> bool:
+    """Validate that submitted_code matches the active challenge issued for user_id."""
+    cache_key = f"owner_challenge:{user_id}"
+    expected = cache.get(cache_key)
+    return bool(expected and submitted_code and submitted_code.strip().upper() == expected)
 
 
 def obfuscate_site_coordinates(material_id: int, lat: float, lng: float) -> tuple[float, float]:

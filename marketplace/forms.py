@@ -6,6 +6,7 @@ from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
 
 from .models import ConstructionSite, ListingReport, Material, MaterialPurchase, User
+from .services.email_validation import validate_real_email_address
 
 
 def normalize_phone_digits(raw_phone: str) -> str:
@@ -59,7 +60,7 @@ class RegisterForm(forms.Form):
         return raw_phone
 
     def clean_email(self):
-        email = self.cleaned_data["email"].strip().lower()
+        email = validate_real_email_address(self.cleaned_data["email"])
         if User.objects.filter(email__iexact=email).exists():
             raise forms.ValidationError("An account with this email already exists.")
         return email
@@ -80,6 +81,7 @@ class RegisterForm(forms.Form):
             name=self.cleaned_data["name"],
             phone=self.cleaned_data["phone"],
             password=self.cleaned_data["password1"],
+            is_email_verified=False,
         )
 
 
@@ -208,6 +210,31 @@ class MaterialForm(forms.ModelForm):
         required=False,
         initial=Material.UPLOADER_SITE_OWNER,
     )
+    location_context = forms.ChoiceField(
+        choices=Material.LOCATION_CONTEXT_CHOICES,
+        required=False,
+        initial=Material.CONTEXT_SITE,
+    )
+    owner_claim = forms.ChoiceField(
+        choices=[
+            ("direct_owner", "I am the legal owner of these materials"),
+            ("on_behalf", "Owner is someone else (send approval request to owner)"),
+        ],
+        required=False,
+        initial="direct_owner",
+    )
+    property_owner_name = forms.CharField(max_length=120, required=False)
+    property_owner_email = forms.EmailField(max_length=254, required=False)
+    property_owner_phone = forms.CharField(max_length=20, required=False)
+    owner_proof_type = forms.ChoiceField(
+        choices=[
+            ("", "Not provided"),
+            ("challenge_photo", "Photo with handwritten verification code"),
+            ("purchase_invoice", "Purchase bill / delivery challan"),
+        ],
+        required=False,
+    )
+    verification_code = forms.CharField(max_length=16, required=False)
     site_authorization_pin = forms.CharField(
         max_length=32,
         required=False,
@@ -231,6 +258,12 @@ class MaterialForm(forms.ModelForm):
             "condition",
             "site_name",
             "uploader_role",
+            "location_context",
+            "property_owner_name",
+            "property_owner_email",
+            "property_owner_phone",
+            "owner_proof_type",
+            "verification_code",
         ]
         widgets = {
             "name": forms.TextInput(attrs={"placeholder": "e.g., Kajaria Vitrified Floor Tiles 2x2 ft"}),
@@ -268,6 +301,27 @@ class MaterialForm(forms.ModelForm):
     def clean_uploader_role(self):
         return self.cleaned_data.get("uploader_role") or Material.UPLOADER_SITE_OWNER
 
+    def clean_location_context(self):
+        return self.cleaned_data.get("location_context") or Material.CONTEXT_SITE
+
+    def clean_owner_claim(self):
+        return self.cleaned_data.get("owner_claim") or "direct_owner"
+
+    def clean_property_owner_name(self):
+        return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("property_owner_name", "")).strip()
+
+    def clean_property_owner_email(self):
+        raw = (self.cleaned_data.get("property_owner_email") or "").strip()
+        if not raw:
+            return ""
+        return validate_real_email_address(raw)
+
+    def clean_property_owner_phone(self):
+        return (self.cleaned_data.get("property_owner_phone") or "").strip()
+
+    def clean_verification_code(self):
+        return (self.cleaned_data.get("verification_code") or "").strip().upper()
+
     def clean(self):
         cleaned = super().clean()
         quantity = cleaned.get("quantity")
@@ -281,6 +335,17 @@ class MaterialForm(forms.ModelForm):
             self.add_error("selling_price", "Selling price exceeds the maximum allowed amount.")
         if original is not None and selling is not None and selling > original:
             self.add_error("selling_price", "Selling price should not exceed the original price.")
+
+        if cleaned.get("owner_claim") == "on_behalf":
+            if len(cleaned.get("property_owner_name", "")) < 2:
+                self.add_error("property_owner_name", "Enter the actual owner's full name.")
+            if not cleaned.get("property_owner_email"):
+                self.add_error("property_owner_email", "Enter the actual owner's real email for approval.")
+            phone = cleaned.get("property_owner_phone", "")
+            digits = re.sub(r"\D", "", phone)
+            if len(digits) < 10 or len(digits) > 15:
+                self.add_error("property_owner_phone", "Enter a valid 10-to-15-digit owner phone number.")
+
         return cleaned
 
 
@@ -350,3 +415,21 @@ class MaterialPurchaseForm(forms.Form):
 
     def clean_note(self):
         return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("note", "")).strip()
+
+
+class EmailOtpVerifyForm(forms.Form):
+    code = forms.CharField(min_length=6, max_length=6)
+
+    def clean_code(self):
+        code = re.sub(r"\D", "", self.cleaned_data["code"] or "")
+        if len(code) != 6:
+            raise forms.ValidationError("Enter the 6-digit verification code sent to your email.")
+        return code
+
+
+class OwnerApprovalDecisionForm(forms.Form):
+    decision = forms.ChoiceField(choices=[("approve", "Approve"), ("reject", "Reject")])
+    decision_note = forms.CharField(max_length=255, required=False)
+
+    def clean_decision_note(self):
+        return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("decision_note", "")).strip()

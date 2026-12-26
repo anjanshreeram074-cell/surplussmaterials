@@ -199,6 +199,14 @@ class UserAuthTests(TestCase):
         throttled = self.client.post(reverse("password_reset"), data={"email": "nobody@example.com"})
         self.assertEqual(throttled.status_code, 429)
 
+        # Password reset confirmation POST is also rate limited after 5 attempts on UID
+        for _ in range(5):
+            self.client.post(confirm_url, data={"new_password1": "Abc#123456", "new_password2": "Abc#123456"})
+        confirm_throttled = self.client.post(
+            confirm_url, data={"new_password1": "Abc#123456", "new_password2": "Abc#123456"}
+        )
+        self.assertEqual(confirm_throttled.status_code, 429)
+
 
 class MarketplaceModelsTests(TestCase):
     def test_material_location_image_and_cache_creation(self):

@@ -65,6 +65,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     phone = models.CharField(max_length=20)
     email = models.EmailField(unique=True, max_length=254)
     role = models.CharField(max_length=16, choices=ROLE_CHOICES, default=ROLE_BUYER, db_index=True)
+    is_email_verified = models.BooleanField(default=True, db_index=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
@@ -225,10 +226,19 @@ class Material(models.Model):
     STATUS_AVAILABLE = "available"
     STATUS_SOLD = "sold"
     STATUS_UNDER_REVIEW = "under_review"
+    STATUS_PENDING_OWNER = "pending_owner"
     STATUS_CHOICES = [
         (STATUS_AVAILABLE, "Available"),
         (STATUS_SOLD, "Sold"),
         (STATUS_UNDER_REVIEW, "Under Review"),
+        (STATUS_PENDING_OWNER, "Pending Owner Approval"),
+    ]
+
+    CONTEXT_SITE = "construction_site"
+    CONTEXT_HOUSE = "private_house"
+    LOCATION_CONTEXT_CHOICES = [
+        (CONTEXT_SITE, "Construction Site"),
+        (CONTEXT_HOUSE, "Inside a House / Private Property"),
     ]
 
     UPLOADER_SITE_OWNER = "site_owner"
@@ -258,6 +268,19 @@ class Material(models.Model):
         choices=UPLOADER_ROLE_CHOICES,
         default=UPLOADER_SITE_OWNER,
     )
+    location_context = models.CharField(
+        max_length=24,
+        choices=LOCATION_CONTEXT_CHOICES,
+        default=CONTEXT_SITE,
+    )
+    is_direct_owner = models.BooleanField(default=True)
+    property_owner_name = models.CharField(max_length=120, blank=True, default="")
+    property_owner_email = models.EmailField(max_length=254, blank=True, default="")
+    property_owner_phone = models.CharField(max_length=20, blank=True, default="")
+    owner_proof_type = models.CharField(max_length=32, blank=True, default="")
+    owner_proof_url = models.URLField(max_length=500, blank=True, default="")
+    verification_code = models.CharField(max_length=16, blank=True, default="")
+    owner_verified = models.BooleanField(default=False)
     site_pin_verified = models.BooleanField(default=False)
     name = models.CharField(max_length=160)
     category = models.CharField(max_length=24, choices=CATEGORY_CHOICES, db_index=True)
@@ -286,7 +309,7 @@ class Material(models.Model):
     )
     condition = models.CharField(max_length=16, choices=CONDITION_CHOICES)
     status = models.CharField(
-        max_length=16,
+        max_length=24,
         choices=STATUS_CHOICES,
         default=STATUS_AVAILABLE,
         db_index=True,
@@ -483,6 +506,67 @@ class MaterialPurchase(models.Model):
 
     def __str__(self):
         return f"Purchase({self.quantity_bought} of Material:{self.material_id} by User:{self.buyer_id})"
+
+
+class EmailVerificationCode(models.Model):
+    """Stores hashed 6-digit email verification OTPs to prevent dummy or unowned emails."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="email_otps",
+    )
+    code_hash = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    is_used = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "email_verification_codes"
+        ordering = ["-created_at"]
+
+    def set_code(self, raw_code: str) -> None:
+        self.code_hash = make_password(raw_code)
+
+    def check_code(self, raw_code: str) -> bool:
+        return bool(
+            not self.is_used
+            and self.expires_at >= timezone.now()
+            and raw_code
+            and check_password(raw_code.strip(), self.code_hash)
+        )
+
+
+class OwnerApprovalRequest(models.Model):
+    """Approval request sent to the actual house/site owner when a third party uploads on their behalf."""
+
+    STATUS_PENDING = "pending"
+    STATUS_APPROVED = "approved"
+    STATUS_REJECTED = "rejected"
+    STATUS_CHOICES = [
+        (STATUS_PENDING, "Pending Owner Decision"),
+        (STATUS_APPROVED, "Approved by Owner"),
+        (STATUS_REJECTED, "Rejected as Unauthorized"),
+    ]
+
+    material = models.OneToOneField(
+        Material,
+        on_delete=models.CASCADE,
+        related_name="owner_approval",
+    )
+    owner_name = models.CharField(max_length=120)
+    owner_email = models.EmailField(max_length=254)
+    owner_phone = models.CharField(max_length=20)
+    token_hash = models.CharField(max_length=64, unique=True)
+    status = models.CharField(max_length=16, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    decision_note = models.CharField(max_length=255, blank=True, default="")
+    expires_at = models.DateTimeField()
+    decided_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "owner_approval_requests"
+        ordering = ["-created_at"]
 
 
 class ListingReport(models.Model):

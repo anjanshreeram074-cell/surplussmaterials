@@ -4,11 +4,13 @@ from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 from .models import (
     ConstructionSite,
     DistanceCache,
+    EmailVerificationCode,
     ListingReport,
     Location,
     Material,
     MaterialImage,
     MaterialPurchase,
+    OwnerApprovalRequest,
     SiteDispute,
     User,
 )
@@ -16,8 +18,8 @@ from .models import (
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    list_display = ("email", "name", "phone", "role", "is_active", "is_staff")
-    list_filter = ("role", "is_active", "is_staff")
+    list_display = ("email", "name", "phone", "role", "is_email_verified", "is_active", "is_staff")
+    list_filter = ("role", "is_email_verified", "is_active", "is_staff")
     search_fields = ("email", "name", "phone")
     ordering = ("-date_joined",)
 
@@ -75,6 +77,19 @@ class SiteDisputeAdmin(admin.ModelAdmin):
     list_display = ("site", "challenger", "claimant_permit_ref", "status", "created_at")
     list_filter = ("status",)
     search_fields = ("site__site_name", "claimant_permit_ref", "challenger__email")
+
+
+@admin.register(OwnerApprovalRequest)
+class OwnerApprovalRequestAdmin(admin.ModelAdmin):
+    list_display = ("material", "owner_name", "owner_email", "status", "created_at")
+    list_filter = ("status",)
+    search_fields = ("material__name", "owner_email", "owner_name")
+
+
+@admin.register(EmailVerificationCode)
+class EmailVerificationCodeAdmin(admin.ModelAdmin):
+    list_display = ("user", "is_used", "expires_at", "created_at")
+    list_filter = ("is_used",)
 
 
 @admin.register(ListingReport)

@@ -418,10 +418,12 @@ export default function MaterialDetailPage({ params }) {
                 <span className="spec-value">{sellerName}</span>
               </div>
               <div className="spec-box">
-                <span className="spec-label">Site Authority</span>
+                <span className="spec-label">Ownership &amp; Context</span>
                 <span className="spec-value">
+                  {material.location_context_display || "Construction Site"} &bull;{" "}
                   {material.uploader_role_display || "Site / Property Owner"}
                   {material.site_pin_verified ? " • Site-PIN Verified" : ""}
+                  {material.owner_verified ? " • Owner Verified" : ""}
                 </span>
               </div>
               {material.site_name ? (

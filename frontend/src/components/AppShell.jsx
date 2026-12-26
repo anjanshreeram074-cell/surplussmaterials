@@ -16,7 +16,7 @@ function normalizePath(pathname) {
 function isPublicRoute(pathname) {
   const clean = normalizePath(pathname);
   if (PUBLIC_PATHS.has(clean)) return true;
-  return clean.startsWith("/reset/");
+  return clean.startsWith("/reset/") || clean.startsWith("/owner-approval/");
 }
 
 export default function AppShell({
@@ -323,6 +323,30 @@ export default function AppShell({
           </div>
 
           <main id="main-content" style={{ flex: 1 }}>
+            {user && !user.is_email_verified && cleanPath !== "/verify-email" ? (
+              <div
+                className="inner-block"
+                role="alert"
+                style={{
+                  marginBottom: "1rem",
+                  background: "#fdf4e8",
+                  border: "1px solid var(--ochre)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.75rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ fontSize: "13px" }}>
+                  <strong>Email verification required:</strong> Verify <strong>{user.email}</strong> via 6-digit OTP to
+                  publish listings or protect construction sites.
+                </div>
+                <Link href="/verify-email" className="btn btn-primary btn-sm">
+                  Verify Email Now
+                </Link>
+              </div>
+            ) : null}
             {children}
           </main>
 

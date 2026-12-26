@@ -33,6 +33,18 @@ const UPLOADER_ROLES = [
   ["site_manager", "Authorized Site Manager"],
 ];
 
+const LOCATION_CONTEXTS = [
+  ["construction_site", "Construction Site / Open Plot"],
+  ["private_house", "Inside a House / Private Property"],
+];
+
+const OWNER_PROOF_TYPES = [
+  ["purchase_invoice", "Original Purchase Invoice / GST Bill"],
+  ["utility_bill", "House Electricity / Water Bill (Same Name/Address)"],
+  ["authorization_letter", "Signed Homeowner Authorization Letter"],
+  ["live_selfie_code", "Handwritten Code Photo Beside Material"],
+];
+
 export default function SellPage() {
   const router = useRouter();
   const { user, loading: authLoading, config, refresh } = useAuth();
@@ -50,6 +62,15 @@ export default function SellPage() {
   const [lng, setLng] = useState("");
   const [siteName, setSiteName] = useState("");
   const [uploaderRole, setUploaderRole] = useState("site_owner");
+  const [locationContext, setLocationContext] = useState("construction_site");
+  const [ownerClaim, setOwnerClaim] = useState("direct_owner");
+  const [propertyOwnerName, setPropertyOwnerName] = useState("");
+  const [propertyOwnerEmail, setPropertyOwnerEmail] = useState("");
+  const [propertyOwnerPhone, setPropertyOwnerPhone] = useState("");
+  const [ownerProofType, setOwnerProofType] = useState("purchase_invoice");
+  const [proofFile, setProofFile] = useState(null);
+  const [challengeCode, setChallengeCode] = useState("");
+  const [verificationCode, setVerificationCode] = useState("");
   const [siteAuthorizationPin, setSiteAuthorizationPin] = useState("");
   const [siteProtection, setSiteProtection] = useState(null);
   const [confirmActualPhotos, setConfirmActualPhotos] = useState(false);
@@ -66,6 +87,19 @@ export default function SellPage() {
       router.replace("/login?next=/sell");
     }
   }, [authLoading, user, router]);
+
+  useEffect(() => {
+    if (!user?.is_seller || !user?.is_email_verified) return;
+    let active = true;
+    apiFetch("/api/materials/verification-challenge/").then((res) => {
+      if (active && res.ok && res.data?.challenge_code) {
+        setChallengeCode(res.data.challenge_code);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [user]);
 
   useEffect(() => {
     const defLoc = config?.default_location;
@@ -196,6 +230,25 @@ export default function SellPage() {
     if (siteProtection?.requires_pin && !siteAuthorizationPin.trim()) {
       errs.site_authorization_pin = `This pin falls inside "${siteProtection.site_name}". Enter the owner's Site Authorization PIN.`;
     }
+    if (ownerClaim === "on_behalf") {
+      if (propertyOwnerName.trim().length < 2) {
+        errs.property_owner_name = "Enter the actual owner's full name.";
+      }
+      if (!propertyOwnerEmail.trim() || !propertyOwnerEmail.includes("@")) {
+        errs.property_owner_email = "Enter the actual owner's real email address.";
+      }
+      const digits = propertyOwnerPhone.replace(/\D/g, "");
+      if (digits.length < 10 || digits.length > 15) {
+        errs.property_owner_phone = "Enter the actual owner's 10-to-15-digit phone number.";
+      }
+    } else if (locationContext === "private_house") {
+      if (!proofFile) {
+        errs.proof_image = "Upload private proof photo (bill or handwritten challenge code next to material).";
+      }
+      if (!verificationCode.trim()) {
+        errs.verification_code = "Enter the live verification challenge code shown above.";
+      }
+    }
     const latNum = Number(lat);
     const lngNum = Number(lng);
     if (!Number.isFinite(latNum) || !Number.isFinite(lngNum)) {
@@ -223,6 +276,20 @@ export default function SellPage() {
     fd.append("address", address.trim() || `${latNum.toFixed(4)}, ${lngNum.toFixed(4)}`);
     fd.append("site_name", siteName.trim());
     fd.append("uploader_role", uploaderRole);
+    fd.append("location_context", locationContext);
+    fd.append("owner_claim", ownerClaim);
+    if (ownerClaim === "on_behalf") {
+      fd.append("property_owner_name", propertyOwnerName.trim());
+      fd.append("property_owner_email", propertyOwnerEmail.trim());
+      fd.append("property_owner_phone", propertyOwnerPhone.trim());
+    } else if (locationContext === "private_house") {
+      fd.append("owner_proof_type", ownerProofType);
+      fd.append("verification_code", verificationCode.trim().toUpperCase());
+      if (proofFile) {
+        const preparedProof = await prepareImagesForUpload([proofFile]);
+        if (preparedProof[0]) fd.append("proof_image", preparedProof[0]);
+      }
+    }
     if (siteAuthorizationPin.trim()) {
       fd.append("site_authorization_pin", siteAuthorizationPin.trim());
     }
@@ -251,6 +318,10 @@ export default function SellPage() {
     }
 
     await refresh();
+    if (res.data?.pending_owner_approval) {
+      router.push("/my-listings");
+      return;
+    }
     router.push(`/materials/${res.data.material.id}`);
   };
 
@@ -276,6 +347,30 @@ export default function SellPage() {
           <div style={{ display: "flex", gap: "0.6rem", justifyContent: "center", flexWrap: "wrap" }}>
             <Link href="/choose-role" className="btn btn-primary btn-sm">
               Switch to Seller Role
+            </Link>
+            <Link href="/browse" className="btn btn-secondary btn-sm">
+              Back to Browse
+            </Link>
+          </div>
+        </div>
+      </AppShell>
+    );
+  }
+
+  if (!user.is_email_verified) {
+    return (
+      <AppShell title="Email verification required" greeting="Real email protection">
+        <div className="state-box">
+          <h2 className="card-title" style={{ marginBottom: "0.4rem" }}>
+            Verify your email before publishing materials
+          </h2>
+          <p className="label-muted" style={{ margin: "0 auto 1rem", maxWidth: "480px" }}>
+            To stop dummy accounts from uploading photos of someone else&apos;s property or site, verify{" "}
+            <strong>{user.email}</strong> with the 6-digit OTP first.
+          </p>
+          <div style={{ display: "flex", gap: "0.6rem", justifyContent: "center", flexWrap: "wrap" }}>
+            <Link href="/verify-email?next=/sell" className="btn btn-primary btn-sm">
+              Verify Email Now
             </Link>
             <Link href="/browse" className="btn btn-secondary btn-sm">
               Back to Browse
@@ -522,7 +617,167 @@ export default function SellPage() {
             <div className="form-grid">
               <div className="form-row-2">
                 <div>
-                  <label htmlFor="sell-site-name">Construction Site / Project Name</label>
+                  <label htmlFor="sell-location-context">Where are these materials located?</label>
+                  <select
+                    id="sell-location-context"
+                    value={locationContext}
+                    onChange={(e) => setLocationContext(e.target.value)}
+                  >
+                    {LOCATION_CONTEXTS.map(([val, label]) => (
+                      <option key={val} value={val}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="sell-owner-claim">Who owns these materials?</label>
+                  <select
+                    id="sell-owner-claim"
+                    value={ownerClaim}
+                    onChange={(e) => setOwnerClaim(e.target.value)}
+                  >
+                    <option value="direct_owner">I am the actual owner</option>
+                    <option value="on_behalf">Owner is someone else (Requires Owner Approval)</option>
+                  </select>
+                </div>
+              </div>
+
+              {ownerClaim === "on_behalf" ? (
+                <div
+                  className="inner-block"
+                  style={{
+                    background: "#fdf4e8",
+                    border: "1px solid var(--ochre)",
+                    display: "grid",
+                    gap: "0.75rem",
+                  }}
+                >
+                  <div>
+                    <strong>Real Owner Approval Gate (Anti-Misuse Protection)</strong>
+                    <p className="field-hint" style={{ margin: "0.2rem 0 0" }}>
+                      Because the owner is someone else, your listing will stay <strong>hidden</strong> until we send an
+                      approval link to the real owner&apos;s email and they confirm authorization.
+                    </p>
+                  </div>
+                  <div className="form-row-2">
+                    <div>
+                      <label htmlFor="sell-owner-name">Actual Owner Full Name</label>
+                      <input
+                        id="sell-owner-name"
+                        type="text"
+                        value={propertyOwnerName}
+                        onChange={(e) => setPropertyOwnerName(e.target.value)}
+                        placeholder="e.g. Ramesh Kulkarni"
+                      />
+                      {fieldErrors.property_owner_name ? (
+                        <p className="field-error">{fieldErrors.property_owner_name}</p>
+                      ) : null}
+                    </div>
+                    <div>
+                      <label htmlFor="sell-owner-phone">Actual Owner Phone</label>
+                      <input
+                        id="sell-owner-phone"
+                        type="text"
+                        value={propertyOwnerPhone}
+                        onChange={(e) => setPropertyOwnerPhone(e.target.value)}
+                        placeholder="+91 98765 00001"
+                      />
+                      {fieldErrors.property_owner_phone ? (
+                        <p className="field-error">{fieldErrors.property_owner_phone}</p>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="sell-owner-email">Actual Owner Real Email (Receives Approval Link)</label>
+                    <input
+                      id="sell-owner-email"
+                      type="email"
+                      value={propertyOwnerEmail}
+                      onChange={(e) => setPropertyOwnerEmail(e.target.value)}
+                      placeholder="owner@domain.com"
+                    />
+                    {fieldErrors.property_owner_email ? (
+                      <p className="field-error">{fieldErrors.property_owner_email}</p>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {ownerClaim === "direct_owner" && locationContext === "private_house" ? (
+                <div
+                  className="inner-block"
+                  style={{
+                    background: "var(--cream)",
+                    border: "1px solid var(--cream-line)",
+                    display: "grid",
+                    gap: "0.75rem",
+                  }}
+                >
+                  <div>
+                    <strong>Inside-House Ownership &amp; Live Proof Check</strong>
+                    <p className="field-hint" style={{ margin: "0.2rem 0 0" }}>
+                      To stop visitors, workers, or tenants from selling materials inside someone else&apos;s home,
+                      upload private ownership proof AND write your live challenge code{" "}
+                      <strong style={{ color: "var(--text)" }}>{challengeCode || "BB-..."}</strong> beside the
+                      material or on your proof. Buyers never see this proof photo.
+                    </p>
+                  </div>
+                  <div className="form-row-2">
+                    <div>
+                      <label htmlFor="sell-proof-type">Private Ownership Proof Type</label>
+                      <select
+                        id="sell-proof-type"
+                        value={ownerProofType}
+                        onChange={(e) => setOwnerProofType(e.target.value)}
+                      >
+                        {OWNER_PROOF_TYPES.map(([val, label]) => (
+                          <option key={val} value={val}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                      {fieldErrors.owner_proof_type ? (
+                        <p className="field-error">{fieldErrors.owner_proof_type}</p>
+                      ) : null}
+                    </div>
+                    <div>
+                      <label htmlFor="sell-verification-code">
+                        Type Live Challenge Code ({challengeCode || "Loading..."})
+                      </label>
+                      <input
+                        id="sell-verification-code"
+                        type="text"
+                        value={verificationCode}
+                        onChange={(e) => setVerificationCode(e.target.value.toUpperCase())}
+                        placeholder={challengeCode || "BB-1234"}
+                      />
+                      {fieldErrors.verification_code ? (
+                        <p className="field-error">{fieldErrors.verification_code}</p>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div>
+                    <label htmlFor="sell-proof-image">Private Proof Photo (Bill / Handwritten Code Beside Material)</label>
+                    <input
+                      id="sell-proof-image"
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                    />
+                    {proofFile ? (
+                      <p className="field-hint" style={{ marginTop: "0.25rem" }}>
+                        Selected proof: {proofFile.name}
+                      </p>
+                    ) : null}
+                    {fieldErrors.proof_image ? <p className="field-error">{fieldErrors.proof_image}</p> : null}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="form-row-2">
+                <div>
+                  <label htmlFor="sell-site-name">Construction Site / House / Project Name</label>
                   <input
                     id="sell-site-name"
                     type="text"

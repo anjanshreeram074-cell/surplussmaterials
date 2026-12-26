@@ -20,6 +20,7 @@ export default function MyListingsPage() {
     active_count: 0,
     sold_count: 0,
     review_count: 0,
+    pending_owner_count: 0,
     active_value: 0,
     avg_discount: 0,
     unacknowledged_sales_count: 0,
@@ -74,6 +75,7 @@ export default function MyListingsPage() {
           active_count: 0,
           sold_count: 0,
           review_count: 0,
+          pending_owner_count: 0,
           active_value: 0,
           avg_discount: 0,
           unacknowledged_sales_count: 0,
@@ -370,6 +372,18 @@ export default function MyListingsPage() {
             >
               Sold ({dashboard.sold_count})
             </button>
+            {dashboard.pending_owner_count > 0 ? (
+              <button
+                type="button"
+                className={`btn btn-sm ${statusFilter === "pending_owner" ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => {
+                  setStatusFilter("pending_owner");
+                  setPage(1);
+                }}
+              >
+                Pending Owner ({dashboard.pending_owner_count})
+              </button>
+            ) : null}
             {dashboard.review_count > 0 ? (
               <button
                 type="button"
@@ -417,7 +431,11 @@ export default function MyListingsPage() {
                     <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", flexWrap: "wrap" }}>
                       <span
                         className={`status-pill ${
-                          mat.status === "available" ? "status-pill--available" : "status-pill--sold"
+                          mat.status === "available"
+                            ? "status-pill--available"
+                            : mat.status === "pending_owner"
+                            ? "delta-pill--ochre"
+                            : "status-pill--sold"
                         }`}
                       >
                         {mat.status_display}

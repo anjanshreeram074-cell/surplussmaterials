@@ -105,6 +105,7 @@ class NextJsApiTests(TestCase):
         self.assertEqual(locked.status_code, 429)
 
     def test_api_register_choose_role_and_crud_flow(self):
+        mail.outbox.clear()
         reg = self.client.post(
             reverse("api_register"),
             data=json.dumps(
@@ -119,7 +120,12 @@ class NextJsApiTests(TestCase):
             content_type="application/json",
         )
         self.assertEqual(reg.status_code, 201)
-        self.assertEqual(reg.json()["next"], "/choose-role")
+        self.assertTrue(reg.json()["requires_email_verification"])
+        self.assertEqual(reg.json()["next"], "/verify-email")
+        self.assertEqual(len(mail.outbox), 1)
+        otp_match = re.search(r"\b(\d{6})\b", mail.outbox[0].body)
+        self.assertIsNotNone(otp_match)
+        otp_code = otp_match.group(1)
 
         role_resp = self.client.post(
             reverse("api_choose_role"),
@@ -128,6 +134,35 @@ class NextJsApiTests(TestCase):
         )
         self.assertEqual(role_resp.status_code, 200)
         self.assertEqual(role_resp.json()["redirect"], "/sell")
+
+        # Unverified email seller is blocked from publishing until OTP is verified
+        blocked_create = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Blocked Before OTP",
+                "category": Material.CATEGORY_STEEL,
+                "quantity": "100",
+                "unit": "kg",
+                "original_price": "8000",
+                "selling_price": "5000",
+                "condition": Material.CONDITION_UNUSED,
+                "lat": "12.971600",
+                "lng": "77.594600",
+                "address": "MG Road, Bengaluru",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("steel_rods.png")],
+            },
+        )
+        self.assertEqual(blocked_create.status_code, 403)
+
+        verify_resp = self.client.post(
+            reverse("api_verify_email_otp"),
+            data=json.dumps({"code": otp_code}),
+            content_type="application/json",
+        )
+        self.assertEqual(verify_resp.status_code, 200)
+        self.assertTrue(verify_resp.json()["user"]["is_email_verified"])
 
         with patch(
             "marketplace.api_views.upload_material_image",
@@ -717,3 +752,387 @@ class NextJsApiTests(TestCase):
         )
         self.assertEqual(d2.status_code, 201)
         self.assertTrue(d2.json()["revoked"])
+
+    @override_settings(EMAIL_STRICT_DOMAIN_CHECK=True)
+    def test_real_email_existence_blocks_dummy_and_nonexistent_domains(self):
+        # Disposable/temporary inbox domain rejected
+        disp = self.client.post(
+            reverse("api_check_email"),
+            data=json.dumps({"email": "builder99@mailinator.com"}),
+            content_type="application/json",
+        )
+        self.assertEqual(disp.status_code, 400)
+
+        # Dummy local-part pattern rejected
+        dummy = self.client.post(
+            reverse("api_check_email"),
+            data=json.dumps({"email": "dummy@gmail.com"}),
+            content_type="application/json",
+        )
+        self.assertEqual(dummy.status_code, 400)
+
+        # Non-existent domain fails DNS resolution check
+        with patch("marketplace.services.email_validation.socket.getaddrinfo", side_effect=OSError("NXDOMAIN")):
+            missing_dom = self.client.post(
+                reverse("api_check_email"),
+                data=json.dumps({"email": "realperson@no-such-domain-buildback-xyz.com"}),
+                content_type="application/json",
+            )
+        self.assertEqual(missing_dom.status_code, 400)
+
+        # Valid real email domain passes DNS resolution
+        with patch("marketplace.services.email_validation.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("142.250.1.1", 25))]):
+            ok_resp = self.client.post(
+                reverse("api_check_email"),
+                data=json.dumps({"email": "ananya.rao@realcompany.in"}),
+                content_type="application/json",
+            )
+        self.assertEqual(ok_resp.status_code, 200)
+        self.assertTrue(ok_resp.json()["valid"])
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_password_reset_email_otp_and_site_pin_rate_limiting(self):
+        # 1. Per-email password reset rate limit -> 429 on 6th request
+        for _ in range(5):
+            r = self.client.post(
+                reverse("api_forgot_password"),
+                data=json.dumps({"email": "apiseller@buildback.test"}),
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, 200)
+        throttled_email = self.client.post(
+            reverse("api_forgot_password"),
+            data=json.dumps({"email": "apiseller@buildback.test"}),
+            content_type="application/json",
+        )
+        self.assertEqual(throttled_email.status_code, 429)
+
+        # 2. Password reset confirm rate limit -> 429 after 5 attempts on UID
+        for _ in range(5):
+            bad_reset = self.client.post(
+                reverse("api_reset_password"),
+                data=json.dumps(
+                    {
+                        "uidb64": "MQ",
+                        "token": "invalid-token",
+                        "new_password1": "StrongPass#2026",
+                        "new_password2": "StrongPass#2026",
+                    }
+                ),
+                content_type="application/json",
+            )
+            self.assertEqual(bad_reset.status_code, 400)
+        throttled_confirm = self.client.post(
+            reverse("api_reset_password"),
+            data=json.dumps(
+                {
+                    "uidb64": "MQ",
+                    "token": "invalid-token",
+                    "new_password1": "StrongPass#2026",
+                    "new_password2": "StrongPass#2026",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(throttled_confirm.status_code, 429)
+
+        # 3. Wrong OTP rate limit -> 429 after 5 failed attempts
+        unverified_reg = self.client.post(
+            reverse("api_register"),
+            data=json.dumps(
+                {
+                    "name": "OTP Tester",
+                    "phone": "+91 9876543288",
+                    "email": "otptester@buildback.test",
+                    "password1": "StrongPass#2026",
+                    "password2": "StrongPass#2026",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(unverified_reg.status_code, 201)
+        for _ in range(5):
+            bad_otp = self.client.post(
+                reverse("api_verify_email_otp"),
+                data=json.dumps({"code": "000000"}),
+                content_type="application/json",
+            )
+            self.assertEqual(bad_otp.status_code, 400)
+        locked_otp = self.client.post(
+            reverse("api_verify_email_otp"),
+            data=json.dumps({"code": "000000"}),
+            content_type="application/json",
+        )
+        self.assertEqual(locked_otp.status_code, 429)
+
+        # 4. Site Authorization PIN brute-force rate limit -> 429 after 5 wrong attempts
+        self.client.force_login(self.seller)
+        site_resp = self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "Rate Limited Plot",
+                    "permit_ref": "RERA-2026-RL",
+                    "lat": 12.9610,
+                    "lng": 77.6100,
+                    "radius_meters": 150,
+                    "site_pin": "REALPIN9",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(site_resp.status_code, 201)
+
+        intruder = User.objects.create_user(
+            email="intruder@buildback.test",
+            name="Intruder Seller",
+            phone="+91 9876543277",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+        )
+        self.client.force_login(intruder)
+        for i in range(5):
+            wrong_pin = self.client.post(
+                reverse("api_materials"),
+                data={
+                    "name": f"Intruder Tiles {i}",
+                    "category": Material.CATEGORY_TILES,
+                    "quantity": "20",
+                    "unit": "sq.ft",
+                    "original_price": "2000",
+                    "selling_price": "1000",
+                    "condition": Material.CONDITION_UNUSED,
+                    "lat": "12.961100",
+                    "lng": "77.610100",
+                    "address": "Protected Plot",
+                    "site_authorization_pin": f"BAD{i}99",
+                    "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
+                    "images": [make_png_upload(f"tiles_{i}.png")],
+                },
+            )
+            self.assertEqual(wrong_pin.status_code, 403)
+
+        pin_throttled = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Intruder Tiles Blocked",
+                "category": Material.CATEGORY_TILES,
+                "quantity": "20",
+                "unit": "sq.ft",
+                "original_price": "2000",
+                "selling_price": "1000",
+                "condition": Material.CONDITION_UNUSED,
+                "lat": "12.961100",
+                "lng": "77.610100",
+                "address": "Protected Plot",
+                "site_authorization_pin": "REALPIN9",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("tiles_6.png")],
+            },
+        )
+        self.assertEqual(pin_throttled.status_code, 429)
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_inside_house_proof_and_owner_approval_flow(self):
+        self.client.force_login(self.seller)
+
+        # 1. Inside house listing requires live challenge code + private proof photo
+        missing_proof = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Living Room Extra Marble",
+                "category": Material.CATEGORY_TILES,
+                "quantity": "30",
+                "unit": "sq.ft",
+                "original_price": "6000",
+                "selling_price": "3500",
+                "condition": Material.CONDITION_UNUSED,
+                "location_context": Material.CONTEXT_HOUSE,
+                "owner_claim": "direct_owner",
+                "lat": "12.971600",
+                "lng": "77.594600",
+                "address": "HSR Layout House",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("house_tiles.png")],
+            },
+        )
+        self.assertEqual(missing_proof.status_code, 400)
+
+        challenge_resp = self.client.get(reverse("api_verification_challenge"))
+        self.assertEqual(challenge_resp.status_code, 200)
+        code = challenge_resp.json()["challenge_code"]
+
+        with patch(
+            "marketplace.api_views.upload_material_image",
+            return_value="https://res.cloudinary.com/demo/image/upload/house_ok.jpg",
+        ):
+            house_ok = self.client.post(
+                reverse("api_materials"),
+                data={
+                    "name": "Living Room Extra Marble",
+                    "category": Material.CATEGORY_TILES,
+                    "quantity": "30",
+                    "unit": "sq.ft",
+                    "original_price": "6000",
+                    "selling_price": "3500",
+                    "condition": Material.CONDITION_UNUSED,
+                    "location_context": Material.CONTEXT_HOUSE,
+                    "owner_claim": "direct_owner",
+                    "owner_proof_type": "purchase_invoice",
+                    "verification_code": code,
+                    "proof_image": make_png_upload("proof_bill.png"),
+                    "lat": "12.971600",
+                    "lng": "77.594600",
+                    "address": "HSR Layout House",
+                    "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
+                    "images": [make_png_upload("house_marble_2.png")],
+                },
+            )
+        self.assertEqual(house_ok.status_code, 201)
+        house_mat_id = house_ok.json()["material"]["id"]
+        self.assertTrue(house_ok.json()["material"]["owner_verified"])
+        self.assertNotIn("owner_proof_url", house_ok.json()["material"])
+
+        # 2. On-behalf upload ("owner is someone else") rejects self-email and otherwise holds in pending_owner
+        self_email = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Someone Else Cement",
+                "category": Material.CATEGORY_CEMENT,
+                "quantity": "15",
+                "unit": "bags",
+                "original_price": "6000",
+                "selling_price": "4000",
+                "condition": Material.CONDITION_UNUSED,
+                "location_context": Material.CONTEXT_HOUSE,
+                "owner_claim": "on_behalf",
+                "property_owner_name": "Self Trick",
+                "property_owner_email": "apiseller@buildback.test",
+                "property_owner_phone": "+91 9876500000",
+                "lat": "12.971600",
+                "lng": "77.594600",
+                "address": "Inside Villa 12",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("cement_bags.png")],
+            },
+        )
+        self.assertEqual(self_email.status_code, 400)
+
+        mail.outbox.clear()
+        with patch(
+            "marketplace.api_views.upload_material_image",
+            return_value="https://res.cloudinary.com/demo/image/upload/villa_cement.jpg",
+        ):
+            pending_resp = self.client.post(
+                reverse("api_materials"),
+                data={
+                    "name": "Villa 12 Leftover Cement",
+                    "category": Material.CATEGORY_CEMENT,
+                    "quantity": "15",
+                    "unit": "bags",
+                    "original_price": "6000",
+                    "selling_price": "4000",
+                    "condition": Material.CONDITION_UNUSED,
+                    "location_context": Material.CONTEXT_HOUSE,
+                    "owner_claim": "on_behalf",
+                    "property_owner_name": "Ramesh Homeowner",
+                    "property_owner_email": "ramesh.owner@buildback.test",
+                    "property_owner_phone": "+91 9876500012",
+                    "lat": "12.971600",
+                    "lng": "77.594600",
+                    "address": "Inside Villa 12",
+                    "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
+                    "images": [make_png_upload("cement_bags_2.png")],
+                },
+            )
+        self.assertEqual(pending_resp.status_code, 201)
+        self.assertTrue(pending_resp.json()["pending_owner_approval"])
+        pending_id = pending_resp.json()["material"]["id"]
+
+        # Hidden from buyers until real owner approves
+        self.client.force_login(self.buyer)
+        buyer_detail = self.client.get(reverse("api_material_detail", args=[pending_id]))
+        self.assertEqual(buyer_detail.status_code, 404)
+        buyer_browse = self.client.get(reverse("api_materials"), {"q": "Villa 12 Leftover Cement"})
+        self.assertEqual(buyer_browse.json()["count"], 0)
+
+        # Real owner opens approval link sent to ramesh.owner@buildback.test (works without login)
+        self.client.logout()
+        self.assertEqual(len(mail.outbox), 1)
+        tok_match = re.search(r"/owner-approval/([A-Za-z0-9_-]+)", mail.outbox[0].body)
+        self.assertIsNotNone(tok_match)
+        approval_token = tok_match.group(1)
+
+        approval_get = self.client.get(reverse("api_owner_approval", args=[approval_token]))
+        self.assertEqual(approval_get.status_code, 200)
+        self.assertEqual(approval_get.json()["approval"]["material"]["id"], pending_id)
+
+        approve_post = self.client.post(
+            reverse("api_owner_approval", args=[approval_token]),
+            data=json.dumps({"decision": "approve", "decision_note": "Approved for contractor pickup."}),
+            content_type="application/json",
+        )
+        self.assertEqual(approve_post.status_code, 200)
+        self.assertEqual(approve_post.json()["material_status"], Material.STATUS_AVAILABLE)
+
+        # Now buyer can see it and inspect it
+        self.client.force_login(self.buyer)
+        buyer_after = self.client.get(reverse("api_material_detail", args=[pending_id]))
+        self.assertEqual(buyer_after.status_code, 200)
+        self.assertTrue(buyer_after.json()["material"]["owner_verified"])
+        self.assertNotEqual(house_mat_id, pending_id)
+
+        # 3. Real owner rejecting an unauthorized on-behalf upload moves it to under_review (hidden from buyers)
+        self.client.force_login(self.seller)
+        mail.outbox.clear()
+        with patch(
+            "marketplace.api_views.upload_material_image",
+            return_value="https://res.cloudinary.com/demo/image/upload/unauth.jpg",
+        ):
+            unauth_resp = self.client.post(
+                reverse("api_materials"),
+                data={
+                    "name": "Unauthorized House Bricks",
+                    "category": Material.CATEGORY_BRICKS,
+                    "quantity": "500",
+                    "unit": "pieces",
+                    "original_price": "5000",
+                    "selling_price": "2500",
+                    "condition": Material.CONDITION_UNUSED,
+                    "location_context": Material.CONTEXT_HOUSE,
+                    "owner_claim": "on_behalf",
+                    "property_owner_name": "Kavita Owner",
+                    "property_owner_email": "kavita.owner@buildback.test",
+                    "property_owner_phone": "+91 9876500099",
+                    "lat": "12.971600",
+                    "lng": "77.594600",
+                    "address": "House 99 Indiranagar",
+                    "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
+                    "images": [make_png_upload("bricks_unauth.png")],
+                },
+            )
+        self.assertEqual(unauth_resp.status_code, 201)
+        unauth_id = unauth_resp.json()["material"]["id"]
+        rej_match = re.search(r"/owner-approval/([A-Za-z0-9_-]+)", mail.outbox[0].body)
+        self.assertIsNotNone(rej_match)
+        rej_token = rej_match.group(1)
+
+        self.client.logout()
+        rej_post = self.client.post(
+            reverse("api_owner_approval", args=[rej_token]),
+            data=json.dumps({"decision": "reject", "decision_note": "Never gave permission."}),
+            content_type="application/json",
+        )
+        self.assertEqual(rej_post.status_code, 200)
+        self.assertEqual(rej_post.json()["material_status"], Material.STATUS_UNDER_REVIEW)
+
+        self.client.force_login(self.buyer)
+        buyer_unauth = self.client.get(reverse("api_materials"), {"q": "Unauthorized House Bricks"})
+        self.assertEqual(buyer_unauth.json()["count"], 0)

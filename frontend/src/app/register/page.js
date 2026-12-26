@@ -13,11 +13,47 @@ export default function RegisterPage() {
   const [form, setForm] = useState({ name: "", phone: "", email: "", password1: "", password2: "" });
   const [errors, setErrors] = useState({});
   const [topError, setTopError] = useState("");
+  const [emailStatus, setEmailStatus] = useState(null);
+  const [checkingEmail, setCheckingEmail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    if (user) router.replace("/");
-  }, [user, router]);
+    if (user && !submitting) {
+      router.replace(user.is_email_verified ? "/" : "/verify-email");
+    }
+  }, [user, submitting, router]);
+
+  async function verifyEmailSyntaxAndDomain(rawEmail) {
+    const clean = (rawEmail || "").trim();
+    if (!clean) {
+      setEmailStatus(null);
+      return true;
+    }
+    setCheckingEmail(true);
+    try {
+      const res = await apiFetch("/api/auth/check-email/", {
+        method: "POST",
+        body: JSON.stringify({ email: clean }),
+      });
+      if (!res.ok) {
+        const msg = res.data?.error || "Enter a real, active email address.";
+        setEmailStatus({ valid: false, message: msg });
+        setErrors((prev) => ({ ...prev, email: [msg] }));
+        return false;
+      }
+      setEmailStatus({ valid: true, message: "Real email domain verified. A 6-digit OTP will be sent." });
+      setErrors((prev) => {
+        const copy = { ...prev };
+        delete copy.email;
+        return copy;
+      });
+      return true;
+    } catch (_err) {
+      return true;
+    } finally {
+      setCheckingEmail(false);
+    }
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -25,6 +61,11 @@ export default function RegisterPage() {
     setTopError("");
     setSubmitting(true);
     try {
+      const emailOk = await verifyEmailSyntaxAndDomain(form.email);
+      if (!emailOk) {
+        setSubmitting(false);
+        return;
+      }
       const res = await apiFetch("/api/auth/register/", {
         method: "POST",
         body: JSON.stringify(form),
@@ -35,7 +76,7 @@ export default function RegisterPage() {
         return;
       }
       await refresh();
-      router.replace("/choose-role");
+      router.replace(res.data?.next || "/verify-email");
     } catch (_err) {
       setTopError("Network error during registration.");
     } finally {
@@ -91,14 +132,33 @@ export default function RegisterPage() {
 
               <div>
                 <label htmlFor="reg-email">Email</label>
-                <input
-                  id="reg-email"
-                  type="email"
-                  autoComplete="email"
-                  placeholder="you@example.com"
-                  value={form.email}
-                  onChange={(e) => setForm({ ...form, email: e.target.value })}
-                />
+                <div style={{ display: "flex", gap: "0.45rem" }}>
+                  <input
+                    id="reg-email"
+                    type="email"
+                    autoComplete="email"
+                    placeholder="you@gmail.com"
+                    value={form.email}
+                    onChange={(e) => {
+                      setForm({ ...form, email: e.target.value });
+                      setEmailStatus(null);
+                    }}
+                    onBlur={(e) => verifyEmailSyntaxAndDomain(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={checkingEmail || !form.email.trim()}
+                    onClick={() => verifyEmailSyntaxAndDomain(form.email)}
+                  >
+                    {checkingEmail ? "..." : "Check"}
+                  </button>
+                </div>
+                {emailStatus?.valid ? (
+                  <p className="field-hint" style={{ color: "var(--green)", marginTop: "0.25rem" }}>
+                    {emailStatus.message}
+                  </p>
+                ) : null}
                 {errors.email && <p className="field-error">{errors.email[0]}</p>}
               </div>
             </div>

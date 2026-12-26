@@ -411,9 +411,17 @@ def sell_view(request):
                     lat=float(form.cleaned_data["lat"]),
                     lng=float(form.cleaned_data["lng"]),
                     site_pin=form.cleaned_data.get("site_authorization_pin", ""),
+                    ip=get_client_ip(request),
                 )
             except ValidationError as exc:
                 image_errors.extend(exc.messages)
+                if getattr(exc, "code", None) == "rate_limited":
+                    return render(
+                        request,
+                        "marketplace/sell.html",
+                        {"form": form, "image_errors": image_errors, "is_edit": False, "existing_images": []},
+                        status=429,
+                    )
             else:
                 watermark_label = f"BuildBack • Seller #{request.user.id}"
                 try:
@@ -537,9 +545,23 @@ def edit_material_view(request, pk):
                     lat=float(form.cleaned_data["lat"]),
                     lng=float(form.cleaned_data["lng"]),
                     site_pin=form.cleaned_data.get("site_authorization_pin", ""),
+                    ip=get_client_ip(request),
                 )
             except ValidationError as exc:
                 image_errors.extend(exc.messages)
+                if getattr(exc, "code", None) == "rate_limited":
+                    return render(
+                        request,
+                        "marketplace/sell.html",
+                        {
+                            "form": form,
+                            "image_errors": image_errors,
+                            "is_edit": True,
+                            "material": material,
+                            "existing_images": existing_images,
+                        },
+                        status=429,
+                    )
             else:
                 watermark_label = f"BuildBack • Seller #{request.user.id}"
                 try:
@@ -936,6 +958,10 @@ def forgot_password_view(request):
     form = PasswordResetForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         email = form.cleaned_data["email"].strip().lower()
+        if hit_rate_limit("pwd_reset_email", email, limit=5, window_seconds=900):
+            security_logger.warning("Password reset per-email rate limit exceeded email=%s ip=%s", email, ip)
+            form.add_error(None, "Too many reset requests for this email. Please wait 15 minutes and try again.")
+            return render(request, "marketplace/password_reset.html", {"form": form}, status=429)
         form.save(
             request=request,
             use_https=request.is_secure(),
@@ -959,6 +985,22 @@ def forgot_password_done_view(request):
 class ResetPasswordConfirmView(auth_views.PasswordResetConfirmView):
     template_name = "marketplace/password_reset_confirm.html"
     success_url = reverse_lazy("password_reset_complete")
+
+    def dispatch(self, request, *args, **kwargs):
+        if request.method == "POST":
+            ip = get_client_ip(request)
+            uidb64 = str(kwargs.get("uidb64") or "")
+            if hit_rate_limit("pwd_confirm_ip", ip, limit=10, window_seconds=600) or (
+                uidb64 and hit_rate_limit("pwd_confirm_uid", uidb64, limit=5, window_seconds=600)
+            ):
+                security_logger.warning("Password reset confirm rate limit exceeded ip=%s uid=%s", ip, uidb64)
+                return render(
+                    request,
+                    self.template_name,
+                    {"form": None, "validlink": False, "rate_limited": True},
+                    status=429,
+                )
+        return super().dispatch(request, *args, **kwargs)
 
     def form_valid(self, form):
         response = super().form_valid(form)

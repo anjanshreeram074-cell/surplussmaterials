@@ -94,6 +94,10 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
           new Promise((resolve) => {
             const mismatch = checkFileCategoryMismatch(file.name, category);
             const sourceHint = checkSuspiciousSourceHint(file.name);
+            const stalePhoto =
+              typeof file.lastModified === "number" &&
+              file.lastModified > 0 &&
+              Date.now() - file.lastModified > 30 * 24 * 3600 * 1000;
             const url = URL.createObjectURL(file);
             const img = new Image();
             img.onload = () => {
@@ -106,6 +110,7 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
                 height: img.naturalHeight,
                 validDecode: img.naturalWidth > 0 && img.naturalHeight > 0,
                 lowRes,
+                stalePhoto,
                 sourceHint,
                 mismatch,
               });
@@ -119,6 +124,7 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
                 height: 0,
                 validDecode: false,
                 lowRes: false,
+                stalePhoto,
                 sourceHint,
                 mismatch,
               });
@@ -137,7 +143,7 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
 
   const totalCount = existingCount + files.length;
   const mismatchCount = metaList.filter((m) => Boolean(m.mismatch) || !m.validDecode).length;
-  const warningCount = metaList.filter((m) => m.lowRes || Boolean(m.sourceHint)).length;
+  const warningCount = metaList.filter((m) => m.lowRes || Boolean(m.sourceHint) || m.stalePhoto).length;
 
   return (
     <div
@@ -211,6 +217,10 @@ export default function MaterialPhotoVerifier({ category = "tiles", files = [], 
               ) : m.lowRes ? (
                 <span style={{ color: "var(--ochre)", fontWeight: 600 }}>
                   Low resolution ({m.width}&times;{m.height}) &mdash; shoot closer in daylight
+                </span>
+              ) : m.stalePhoto ? (
+                <span style={{ color: "var(--ochre)", fontWeight: 600 }}>
+                  File older than 30 days &mdash; capture a fresh current photo
                 </span>
               ) : (
                 <span style={{ color: "var(--green)", fontWeight: 600 }}>Verified for {info.label}</span>
