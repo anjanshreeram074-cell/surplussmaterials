@@ -166,6 +166,18 @@ def generate_email_otp_code() -> str:
     return str(secrets.randbelow(900000) + 100000)
 
 
+def _extract_provider_error(exc: Exception) -> str:
+    if isinstance(exc, urllib.error.HTTPError):
+        try:
+            raw = exc.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw.strip().startswith("{") else {}
+            detail = data.get("message") or data.get("error") or raw.strip()
+            return f"HTTP {exc.code}: {detail[:180]}" if detail else f"HTTP {exc.code}"
+        except Exception:
+            return f"HTTP {exc.code}"
+    return str(exc)[:180]
+
+
 def send_transactional_email(
     *,
     subject: str,
@@ -182,10 +194,15 @@ def send_transactional_email(
     brevo_key = os.getenv("BREVO_API_KEY", "").strip()
 
     if not is_locmem and resend_key:
+        resend_sender = (
+            "BuildBack <onboarding@resend.dev>"
+            if sender.strip().lower().endswith((".local", ".local>"))
+            else sender
+        )
         try:
             payload = json.dumps(
                 {
-                    "from": sender,
+                    "from": resend_sender,
                     "to": recipient_list,
                     "subject": subject,
                     "text": message,
@@ -197,6 +214,7 @@ def send_transactional_email(
                 headers={
                     "Authorization": f"Bearer {resend_key}",
                     "Content-Type": "application/json",
+                    "User-Agent": "BuildBack-API/1.0",
                 },
                 method="POST",
             )
@@ -204,14 +222,16 @@ def send_transactional_email(
                 if 200 <= resp.status < 300:
                     return True, ""
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            security_logger.error("Resend email delivery failed recipients=%s err=%s", recipient_list, exc)
-            return False, "Could not send email via Resend. Check RESEND_API_KEY and verified sender domain."
+            detail = _extract_provider_error(exc)
+            security_logger.error("Resend email delivery failed recipients=%s err=%s", recipient_list, detail)
+            return False, f"Resend email failed ({detail})."
 
     if not is_locmem and brevo_key:
+        sender_addr = sender.split("<")[-1].rstrip("> ").strip()
         try:
             payload = json.dumps(
                 {
-                    "sender": {"name": "BuildBack", "email": sender.split("<")[-1].rstrip("> ").strip()},
+                    "sender": {"name": "BuildBack", "email": sender_addr},
                     "to": [{"email": addr} for addr in recipient_list],
                     "subject": subject,
                     "textContent": message,
@@ -223,6 +243,7 @@ def send_transactional_email(
                 headers={
                     "api-key": brevo_key,
                     "Content-Type": "application/json",
+                    "User-Agent": "BuildBack-API/1.0",
                 },
                 method="POST",
             )
@@ -230,8 +251,9 @@ def send_transactional_email(
                 if 200 <= resp.status < 300:
                     return True, ""
         except (urllib.error.URLError, OSError, ValueError) as exc:
-            security_logger.error("Brevo email delivery failed recipients=%s err=%s", recipient_list, exc)
-            return False, "Could not send email via Brevo. Check BREVO_API_KEY and sender address."
+            detail = _extract_provider_error(exc)
+            security_logger.error("Brevo email delivery failed recipients=%s err=%s", recipient_list, detail)
+            return False, f"Brevo email failed ({detail})."
 
     try:
         send_mail(
@@ -242,8 +264,8 @@ def send_transactional_email(
             fail_silently=False,
         )
         if not is_locmem and backend_path.endswith("console.EmailBackend") and not getattr(settings, "DEBUG", False):
-            return False, "Email SMTP/API provider is not configured on the backend yet (code logged on server only)."
+            return False, "No email provider (RESEND_API_KEY / BREVO_API_KEY) is active on Render yet."
         return True, ""
     except Exception as exc:
         security_logger.error("SMTP email delivery failed recipients=%s err=%s", recipient_list, exc)
-        return False, "Email server connection failed. Configure RESEND_API_KEY, BREVO_API_KEY, or valid SMTP settings."
+        return False, f"SMTP email failed ({str(exc)[:140]}). Note: Render Free tier blocks SMTP ports — use RESEND_API_KEY or BREVO_API_KEY."

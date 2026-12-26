@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import AppShell from "@/components/AppShell";
 import { useAuth } from "@/components/AuthContext";
 import { apiFetch } from "@/lib/api";
@@ -16,9 +16,10 @@ export default function RegisterPage() {
   const [emailStatus, setEmailStatus] = useState(null);
   const [checkingEmail, setCheckingEmail] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const handledRedirectRef = useRef(false);
 
   useEffect(() => {
-    if (user && !submitting) {
+    if (user && !submitting && !handledRedirectRef.current) {
       router.replace(user.is_email_verified ? "/" : "/verify-email");
     }
   }, [user, submitting, router]);
@@ -75,6 +76,7 @@ export default function RegisterPage() {
         setTopError(res.data?.errors?.__all__?.[0] || res.data?.error || "Registration failed.");
         return;
       }
+      handledRedirectRef.current = true;
       await refresh();
       const dest = res.data?.next || "/verify-email";
       const targetUrl =
