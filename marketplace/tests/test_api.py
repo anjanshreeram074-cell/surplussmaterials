@@ -23,6 +23,18 @@ def make_png_upload(name="tile.png"):
     return SimpleUploadedFile(name, buf.read(), content_type="image/png")
 
 
+def make_proof_png_upload(name="proof_doc.png", seed=17):
+    img = Image.new("RGB", (48, 48), (245, 242, 232))
+    for y in range(48):
+        for x in range(48):
+            if (x + y + seed) % 5 == 0:
+                img.putpixel((x, y), (35, 65, 110))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    buf.seek(0)
+    return SimpleUploadedFile(name, buf.read(), content_type="image/png")
+
+
 class NextJsApiTests(TestCase):
     def setUp(self):
         cache.clear()
@@ -164,6 +176,11 @@ class NextJsApiTests(TestCase):
         self.assertEqual(verify_resp.status_code, 200)
         self.assertTrue(verify_resp.json()["user"]["is_email_verified"])
 
+        # Newly registered unverified-owner user must supply proof + live challenge even on open plots
+        ch_resp = self.client.get(reverse("api_verification_challenge"))
+        self.assertEqual(ch_resp.status_code, 200)
+        ch_code = ch_resp.json()["challenge_code"]
+
         with patch(
             "marketplace.api_views.upload_material_image",
             return_value="https://res.cloudinary.com/demo/image/upload/new.jpg",
@@ -178,6 +195,11 @@ class NextJsApiTests(TestCase):
                     "original_price": "8000",
                     "selling_price": "5000",
                     "condition": Material.CONDITION_UNUSED,
+                    "owner_claim": "direct_owner",
+                    "owner_proof_type": "purchase_invoice",
+                    "owner_doc_ref": "INV-STEEL-2026-44",
+                    "verification_code": ch_code,
+                    "proof_image": make_proof_png_upload("steel_invoice.png", seed=3),
                     "lat": "12.971600",
                     "lng": "77.594600",
                     "address": "MG Road, Bengaluru",
@@ -187,7 +209,27 @@ class NextJsApiTests(TestCase):
                 },
             )
         self.assertEqual(create_resp.status_code, 201)
+        self.assertTrue(create_resp.json()["pending_owner_verification"])
         mat_id = create_resp.json()["material"]["id"]
+
+        # While pending proof verification, buyers cannot see it and staff must approve first
+        staff_admin = User.objects.create_superuser(
+            email="mod@buildback.test",
+            name="Moderator",
+            phone="+91 9000000001",
+            password="StrongPass#2026",
+        )
+        self.client.force_login(staff_admin)
+        approve_verify = self.client.post(
+            reverse("api_material_verify_ownership", args=[mat_id]),
+            data=json.dumps({"decision": "approve"}),
+            content_type="application/json",
+        )
+        self.assertEqual(approve_verify.status_code, 200)
+        self.assertEqual(approve_verify.json()["status"], Material.STATUS_AVAILABLE)
+
+        fresh_user = User.objects.get(email="freshapi@buildback.test")
+        self.client.force_login(fresh_user)
 
         dash = self.client.get(reverse("api_dashboard"))
         self.assertEqual(dash.status_code, 200)
@@ -982,8 +1024,9 @@ class NextJsApiTests(TestCase):
                     "location_context": Material.CONTEXT_HOUSE,
                     "owner_claim": "direct_owner",
                     "owner_proof_type": "purchase_invoice",
+                    "owner_doc_ref": "INV-HOUSE-8821",
                     "verification_code": code,
-                    "proof_image": make_png_upload("proof_bill.png"),
+                    "proof_image": make_proof_png_upload("proof_bill.png", seed=11),
                     "lat": "12.971600",
                     "lng": "77.594600",
                     "address": "HSR Layout House",
@@ -1136,3 +1179,193 @@ class NextJsApiTests(TestCase):
         self.client.force_login(self.buyer)
         buyer_unauth = self.client.get(reverse("api_materials"), {"q": "Unauthorized House Bricks"})
         self.assertEqual(buyer_unauth.json()["count"], 0)
+        self.assertIsNotNone(unauth_id)
+
+    def test_impostor_claiming_to_be_owner_is_blocked_held_and_quarantined(self):
+        # Brand new public signup starts with is_verified_owner=False
+        impostor = User.objects.create_user(
+            email="impostor@buildback.test",
+            name="Rogue Impostor",
+            phone="+91 9876543201",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+            is_verified_owner=False,
+        )
+        self.client.force_login(impostor)
+
+        ch_resp = self.client.get(reverse("api_verification_challenge"))
+        self.assertEqual(ch_resp.status_code, 200)
+        ch_code = ch_resp.json()["challenge_code"]
+
+        # 1. Impostor tries "construction_site" + "direct_owner" without proof/challenge -> 400 blocked (no bypass)
+        no_proof = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Stolen Site Rebar",
+                "category": Material.CATEGORY_STEEL,
+                "quantity": "50",
+                "unit": "kg",
+                "original_price": "5000",
+                "selling_price": "2500",
+                "condition": Material.CONDITION_UNUSED,
+                "location_context": Material.CONTEXT_SITE,
+                "owner_claim": "direct_owner",
+                "lat": "12.950100",
+                "lng": "77.600100",
+                "address": "Unregistered Plot 7",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("rebar.png")],
+            },
+        )
+        self.assertEqual(no_proof.status_code, 400)
+
+        # 2. Uploading the exact same image as both material photo and proof_image is rejected -> 400
+        same_img_proof = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Stolen Site Rebar",
+                "category": Material.CATEGORY_STEEL,
+                "quantity": "50",
+                "unit": "kg",
+                "original_price": "5000",
+                "selling_price": "2500",
+                "condition": Material.CONDITION_UNUSED,
+                "location_context": Material.CONTEXT_SITE,
+                "owner_claim": "direct_owner",
+                "owner_proof_type": "purchase_invoice",
+                "owner_doc_ref": "INV-998811",
+                "verification_code": ch_code,
+                "proof_image": make_png_upload("same_photo.png"),
+                "lat": "12.950100",
+                "lng": "77.600100",
+                "address": "Unregistered Plot 7",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("rebar.png")],
+            },
+        )
+        self.assertEqual(same_img_proof.status_code, 400)
+        self.assertIn("proof", same_img_proof.json()["error"].lower())
+
+        # 3. Dummy document reference (e.g. 12345) is rejected -> 400
+        dummy_ref = self.client.post(
+            reverse("api_materials"),
+            data={
+                "name": "Stolen Site Rebar",
+                "category": Material.CATEGORY_STEEL,
+                "quantity": "50",
+                "unit": "kg",
+                "original_price": "5000",
+                "selling_price": "2500",
+                "condition": Material.CONDITION_UNUSED,
+                "location_context": Material.CONTEXT_SITE,
+                "owner_claim": "direct_owner",
+                "owner_proof_type": "purchase_invoice",
+                "owner_doc_ref": "12345",
+                "verification_code": ch_code,
+                "proof_image": make_proof_png_upload("valid_proof.png", seed=29),
+                "lat": "12.950100",
+                "lng": "77.600100",
+                "address": "Unregistered Plot 7",
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+                "images": [make_png_upload("rebar.png")],
+            },
+        )
+        self.assertEqual(dummy_ref.status_code, 400)
+
+        # 4. Even with valid-looking proof files, unverified direct-owner self-claim is HELD hidden in pending_verify
+        with patch(
+            "marketplace.api_views.upload_material_image",
+            return_value="https://res.cloudinary.com/demo/image/upload/held.jpg",
+        ):
+            held_resp = self.client.post(
+                reverse("api_materials"),
+                data={
+                    "name": "Held Impostor Rebar",
+                    "category": Material.CATEGORY_STEEL,
+                    "quantity": "50",
+                    "unit": "kg",
+                    "original_price": "5000",
+                    "selling_price": "2500",
+                    "condition": Material.CONDITION_UNUSED,
+                    "location_context": Material.CONTEXT_SITE,
+                    "owner_claim": "direct_owner",
+                    "owner_proof_type": "purchase_invoice",
+                    "owner_doc_ref": "INV-KA-2026-7712",
+                    "verification_code": ch_code,
+                    "proof_image": make_proof_png_upload("valid_proof.png", seed=31),
+                    "lat": "12.950100",
+                    "lng": "77.600100",
+                    "address": "Unregistered Plot 7",
+                    "confirm_actual_photos": "on",
+                    "confirm_site_authorization": "on",
+                    "images": [make_png_upload("rebar.png")],
+                },
+            )
+        self.assertEqual(held_resp.status_code, 201)
+        self.assertTrue(held_resp.json()["pending_owner_verification"])
+        held_id = held_resp.json()["material"]["id"]
+
+        # Hidden from buyers (404 detail, 0 browse results) and cannot be self-approved by non-staff
+        self.assertEqual(
+            self.client.post(
+                reverse("api_material_verify_ownership", args=[held_id]),
+                data=json.dumps({"decision": "approve"}),
+                content_type="application/json",
+            ).status_code,
+            403,
+        )
+        self.client.force_login(self.buyer)
+        self.assertEqual(self.client.get(reverse("api_material_detail", args=[held_id])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("api_materials"), {"q": "Held Impostor Rebar"}).json()["count"], 0)
+
+        # 5. If another verified seller's un-pinned listing sits at Plot 7 and real owner registers a Site Lock,
+        # existing unverified listings in that plot are retroactively quarantined
+        early_squatter = User.objects.create_user(
+            email="squatter@buildback.test",
+            name="Early Squatter",
+            phone="+91 9876543202",
+            password="StrongPass#2026",
+            role=User.ROLE_SELLER,
+            is_verified_owner=True,
+        )
+        squat_mat = Material.objects.create(
+            seller=early_squatter,
+            name="Early Plot 7 Cement",
+            category=Material.CATEGORY_CEMENT,
+            quantity=Decimal("10.00"),
+            unit="bags",
+            original_price=Decimal("4000.00"),
+            selling_price=Decimal("2200.00"),
+            condition=Material.CONDITION_UNUSED,
+            site_pin_verified=False,
+        )
+        Location.objects.create(
+            owner_type=Location.OWNER_MATERIAL,
+            owner_id=squat_mat.id,
+            lat=Decimal("12.950100"),
+            lng=Decimal("77.600100"),
+            address="Plot 7",
+        )
+
+        self.client.force_login(self.seller)
+        lock_resp = self.client.post(
+            reverse("api_sites"),
+            data=json.dumps(
+                {
+                    "site_name": "True Owner Plot 7",
+                    "permit_ref": "BBMP-PERM-777",
+                    "lat": 12.9501,
+                    "lng": 77.6001,
+                    "radius_meters": 150,
+                    "site_pin": "REALOWN7",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(lock_resp.status_code, 201)
+        self.assertGreaterEqual(lock_resp.json()["quarantined_existing_count"], 1)
+        squat_mat.refresh_from_db()
+        self.assertEqual(squat_mat.status, Material.STATUS_UNDER_REVIEW)

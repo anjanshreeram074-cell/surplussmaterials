@@ -21,6 +21,7 @@ export default function MyListingsPage() {
     sold_count: 0,
     review_count: 0,
     pending_owner_count: 0,
+    pending_verify_count: 0,
     active_value: 0,
     avg_discount: 0,
     unacknowledged_sales_count: 0,
@@ -76,6 +77,7 @@ export default function MyListingsPage() {
           sold_count: 0,
           review_count: 0,
           pending_owner_count: 0,
+          pending_verify_count: 0,
           active_value: 0,
           avg_discount: 0,
           unacknowledged_sales_count: 0,
@@ -160,7 +162,12 @@ export default function MyListingsPage() {
     setSiteName("");
     setSitePermitRef("");
     setSitePin("");
-    setSiteMsg(`Site "${res.data.site.site_name}" is now geofence-protected with your Site PIN.`);
+    const qCount = Number(res.data.quarantined_existing_count || 0);
+    setSiteMsg(
+      qCount > 0
+        ? `Site "${res.data.site.site_name}" is now protected with your Site PIN, and ${qCount} unauthorized listing(s) in this plot were moved under review.`
+        : `Site "${res.data.site.site_name}" is now geofence-protected with your Site PIN.`
+    );
   };
 
   const handleRemoveSite = async (siteId) => {
@@ -384,6 +391,18 @@ export default function MyListingsPage() {
                 Pending Owner ({dashboard.pending_owner_count})
               </button>
             ) : null}
+            {dashboard.pending_verify_count > 0 ? (
+              <button
+                type="button"
+                className={`btn btn-sm ${statusFilter === "pending_verify" ? "btn-primary" : "btn-secondary"}`}
+                onClick={() => {
+                  setStatusFilter("pending_verify");
+                  setPage(1);
+                }}
+              >
+                Pending Proof ({dashboard.pending_verify_count})
+              </button>
+            ) : null}
             {dashboard.review_count > 0 ? (
               <button
                 type="button"
@@ -433,7 +452,7 @@ export default function MyListingsPage() {
                         className={`status-pill ${
                           mat.status === "available"
                             ? "status-pill--available"
-                            : mat.status === "pending_owner"
+                            : mat.status === "pending_owner" || mat.status === "pending_verify"
                             ? "delta-pill--ochre"
                             : "status-pill--sold"
                         }`}

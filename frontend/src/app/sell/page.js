@@ -42,7 +42,7 @@ const OWNER_PROOF_TYPES = [
   ["purchase_invoice", "Original Purchase Invoice / GST Bill"],
   ["utility_bill", "House Electricity / Water Bill (Same Name/Address)"],
   ["authorization_letter", "Signed Homeowner Authorization Letter"],
-  ["live_selfie_code", "Handwritten Code Photo Beside Material"],
+  ["challenge_photo", "Handwritten Code Photo Beside Material"],
 ];
 
 export default function SellPage() {
@@ -68,6 +68,7 @@ export default function SellPage() {
   const [propertyOwnerEmail, setPropertyOwnerEmail] = useState("");
   const [propertyOwnerPhone, setPropertyOwnerPhone] = useState("");
   const [ownerProofType, setOwnerProofType] = useState("purchase_invoice");
+  const [ownerDocRef, setOwnerDocRef] = useState("");
   const [proofFile, setProofFile] = useState(null);
   const [challengeCode, setChallengeCode] = useState("");
   const [verificationCode, setVerificationCode] = useState("");
@@ -197,6 +198,15 @@ export default function SellPage() {
     }
   };
 
+  const pinVerifiedForPlot = Boolean(
+    siteProtection?.is_owner || (siteProtection?.protected && siteAuthorizationPin.trim())
+  );
+  const needsOwnershipProof = Boolean(
+    ownerClaim === "direct_owner" &&
+      !pinVerifiedForPlot &&
+      (locationContext === "private_house" || !user?.is_verified_owner)
+  );
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     const errs = {};
@@ -241,9 +251,12 @@ export default function SellPage() {
       if (digits.length < 10 || digits.length > 15) {
         errs.property_owner_phone = "Enter the actual owner's 10-to-15-digit phone number.";
       }
-    } else if (locationContext === "private_house") {
+    } else if (needsOwnershipProof) {
+      if (ownerDocRef.trim().length < 5) {
+        errs.owner_doc_ref = "Enter your Invoice No., RERA/Permit Ref, or Property Meter ID (min 5 characters).";
+      }
       if (!proofFile) {
-        errs.proof_image = "Upload private proof photo (bill or handwritten challenge code next to material).";
+        errs.proof_image = "Upload private proof photo (bill, permit, or handwritten challenge code next to material).";
       }
       if (!verificationCode.trim()) {
         errs.verification_code = "Enter the live verification challenge code shown above.";
@@ -282,8 +295,9 @@ export default function SellPage() {
       fd.append("property_owner_name", propertyOwnerName.trim());
       fd.append("property_owner_email", propertyOwnerEmail.trim());
       fd.append("property_owner_phone", propertyOwnerPhone.trim());
-    } else if (locationContext === "private_house") {
+    } else if (needsOwnershipProof) {
       fd.append("owner_proof_type", ownerProofType);
+      fd.append("owner_doc_ref", ownerDocRef.trim());
       fd.append("verification_code", verificationCode.trim().toUpperCase());
       if (proofFile) {
         const preparedProof = await prepareImagesForUpload([proofFile]);
@@ -318,7 +332,7 @@ export default function SellPage() {
     }
 
     await refresh();
-    if (res.data?.pending_owner_approval) {
+    if (res.data?.pending_owner_approval || res.data?.pending_owner_verification) {
       router.push("/my-listings");
       return;
     }
@@ -704,7 +718,7 @@ export default function SellPage() {
                 </div>
               ) : null}
 
-              {ownerClaim === "direct_owner" && locationContext === "private_house" ? (
+              {needsOwnershipProof ? (
                 <div
                   className="inner-block"
                   style={{
@@ -715,12 +729,15 @@ export default function SellPage() {
                   }}
                 >
                   <div>
-                    <strong>Inside-House Ownership &amp; Live Proof Check</strong>
+                    <strong>Ownership Proof &amp; Live Challenge Verification</strong>
                     <p className="field-hint" style={{ margin: "0.2rem 0 0" }}>
-                      To stop visitors, workers, or tenants from selling materials inside someone else&apos;s home,
-                      upload private ownership proof AND write your live challenge code{" "}
+                      To stop third parties from falsely claiming &ldquo;I am the owner&rdquo;, provide your real
+                      document reference, upload a distinct proof photo (bill/permit or handwritten{" "}
                       <strong style={{ color: "var(--text)" }}>{challengeCode || "BB-..."}</strong> beside the
-                      material or on your proof. Buyers never see this proof photo.
+                      material), and enter the challenge code below. Buyers never see private proof files.
+                      {!user.is_verified_owner
+                        ? " First-time owner claims remain held under Pending Proof until verified."
+                        : ""}
                     </p>
                   </div>
                   <div className="form-row-2">
@@ -742,6 +759,21 @@ export default function SellPage() {
                       ) : null}
                     </div>
                     <div>
+                      <label htmlFor="sell-doc-ref">Invoice / Permit / RERA / Meter Ref No.</label>
+                      <input
+                        id="sell-doc-ref"
+                        type="text"
+                        value={ownerDocRef}
+                        onChange={(e) => setOwnerDocRef(e.target.value)}
+                        placeholder="e.g. INV-2026-8841 or RERA-KA-102"
+                      />
+                      {fieldErrors.owner_doc_ref ? (
+                        <p className="field-error">{fieldErrors.owner_doc_ref}</p>
+                      ) : null}
+                    </div>
+                  </div>
+                  <div className="form-row-2">
+                    <div>
                       <label htmlFor="sell-verification-code">
                         Type Live Challenge Code ({challengeCode || "Loading..."})
                       </label>
@@ -756,21 +788,21 @@ export default function SellPage() {
                         <p className="field-error">{fieldErrors.verification_code}</p>
                       ) : null}
                     </div>
-                  </div>
-                  <div>
-                    <label htmlFor="sell-proof-image">Private Proof Photo (Bill / Handwritten Code Beside Material)</label>
-                    <input
-                      id="sell-proof-image"
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      onChange={(e) => setProofFile(e.target.files?.[0] || null)}
-                    />
-                    {proofFile ? (
-                      <p className="field-hint" style={{ marginTop: "0.25rem" }}>
-                        Selected proof: {proofFile.name}
-                      </p>
-                    ) : null}
-                    {fieldErrors.proof_image ? <p className="field-error">{fieldErrors.proof_image}</p> : null}
+                    <div>
+                      <label htmlFor="sell-proof-image">Distinct Private Proof Photo (Not Material Photo)</label>
+                      <input
+                        id="sell-proof-image"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        onChange={(e) => setProofFile(e.target.files?.[0] || null)}
+                      />
+                      {proofFile ? (
+                        <p className="field-hint" style={{ marginTop: "0.25rem" }}>
+                          Selected proof: {proofFile.name}
+                        </p>
+                      ) : null}
+                      {fieldErrors.proof_image ? <p className="field-error">{fieldErrors.proof_image}</p> : null}
+                    </div>
                   </div>
                 </div>
               ) : null}

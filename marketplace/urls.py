@@ -43,6 +43,7 @@ urlpatterns = [
     path("api/materials/<int:pk>/mark-sold/", api_views.api_material_mark_sold_view, name="api_material_mark_sold"),
     path("api/materials/<int:pk>/delete/", api_views.api_material_delete_view, name="api_material_delete"),
     path("api/materials/<int:pk>/report/", api_views.api_material_report_view, name="api_material_report"),
+    path("api/materials/<int:pk>/verify-ownership/", api_views.api_material_verify_ownership_view, name="api_material_verify_ownership"),
     path("api/owner-approval/<str:token>/", api_views.api_owner_approval_view, name="api_owner_approval"),
     path("api/sites/", api_views.api_sites_collection_view, name="api_sites"),
     path("api/sites/check/", api_views.api_site_check_view, name="api_site_check"),

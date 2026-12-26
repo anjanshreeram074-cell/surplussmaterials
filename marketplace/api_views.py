@@ -70,6 +70,7 @@ from .services.site_security import (
     find_overlapping_site,
     issue_verification_challenge,
     obfuscate_site_coordinates,
+    validate_proof_image,
     verify_site_upload_authorization,
     verify_verification_challenge,
 )
@@ -106,6 +107,7 @@ def _serialize_user(user: User) -> dict:
         "is_seller": user.is_seller,
         "is_buyer": user.is_buyer,
         "is_email_verified": bool(user.is_email_verified),
+        "is_verified_owner": bool(user.is_verified_owner),
     }
 
 
@@ -190,9 +192,11 @@ def _serialize_material_item(
         "is_direct_owner": bool(mat.is_direct_owner),
         "owner_verified": bool(mat.owner_verified),
         "owner_proof_type": mat.owner_proof_type,
+        "owner_doc_ref": mat.owner_doc_ref,
         "site_pin_verified": bool(mat.site_pin_verified),
         "is_under_review": mat.status == Material.STATUS_UNDER_REVIEW,
         "is_pending_owner": mat.status == Material.STATUS_PENDING_OWNER,
+        "is_pending_verification": mat.status == Material.STATUS_PENDING_VERIFICATION,
         "created_at": mat.created_at.isoformat(),
         "display_image_url": mat.display_image_url,
         "images": [{"id": img.id, "url": img.display_url, "position": img.position} for img in mat.images.all()],
@@ -864,39 +868,16 @@ def api_materials_collection_view(request):
         if proof_file:
             try:
                 validate_image_file(proof_file)
+                validate_proof_image(
+                    proof_file,
+                    material_fingerprints=image_fingerprints,
+                    user=request.user,
+                )
                 validated_proof = proof_file
             except ValidationError as exc:
                 image_errors.extend(exc.messages)
 
         if form.is_valid() and not image_errors:
-            is_direct_owner = form.cleaned_data.get("owner_claim", "direct_owner") != "on_behalf"
-            location_context = form.cleaned_data.get("location_context", Material.CONTEXT_SITE)
-            owner_email = form.cleaned_data.get("property_owner_email", "").strip().lower()
-
-            if not is_direct_owner and owner_email == request.user.email.lower():
-                return JsonResponse(
-                    {
-                        "ok": False,
-                        "error": "Real owner email must differ from your own account email when listing on someone else's behalf.",
-                        "errors": {"property_owner_email": ["Enter the actual property or site owner's email."]},
-                    },
-                    status=400,
-                )
-
-            if is_direct_owner and location_context == Material.CONTEXT_HOUSE:
-                proof_type = (form.cleaned_data.get("owner_proof_type") or "").strip()
-                challenge_code = (form.cleaned_data.get("verification_code") or "").strip().upper()
-                house_errors = {}
-                if not proof_type:
-                    house_errors["owner_proof_type"] = ["Select an ownership proof type for inside-house uploads."]
-                if not validated_proof:
-                    house_errors["proof_image"] = ["Upload a clear photo of your ownership bill/authorization with the live verification code."]
-                if not verify_verification_challenge(request.user.id, challenge_code):
-                    house_errors["verification_code"] = ["Enter the active live challenge code (BB-XXXX) shown on your Upload page."]
-                if house_errors:
-                    first_err = next(iter(house_errors.values()))[0]
-                    return JsonResponse({"ok": False, "error": first_err, "errors": house_errors}, status=400)
-
             ip = get_client_ip(request)
             try:
                 matched_site, pin_verified = verify_site_upload_authorization(
@@ -924,6 +905,44 @@ def api_materials_collection_view(request):
                     status=status_code,
                 )
 
+            is_direct_owner = form.cleaned_data.get("owner_claim", "direct_owner") != "on_behalf"
+            location_context = form.cleaned_data.get("location_context", Material.CONTEXT_SITE)
+            owner_email = form.cleaned_data.get("property_owner_email", "").strip().lower()
+
+            if not is_direct_owner and owner_email == request.user.email.lower():
+                return JsonResponse(
+                    {
+                        "ok": False,
+                        "error": "Real owner email must differ from your own account email when listing on someone else's behalf.",
+                        "errors": {"property_owner_email": ["Enter the actual property or site owner's email."]},
+                    },
+                    status=400,
+                )
+
+            requires_owner_proof = is_direct_owner and not pin_verified and (
+                location_context == Material.CONTEXT_HOUSE or not request.user.is_verified_owner
+            )
+            if requires_owner_proof:
+                proof_type = (form.cleaned_data.get("owner_proof_type") or "").strip()
+                doc_ref = (form.cleaned_data.get("owner_doc_ref") or "").strip()
+                challenge_code = (form.cleaned_data.get("verification_code") or "").strip().upper()
+                proof_errors = {}
+                if not proof_type:
+                    proof_errors["owner_proof_type"] = ["Select an ownership proof type."]
+                if not doc_ref:
+                    proof_errors["owner_doc_ref"] = ["Enter the invoice, permit, RERA, or property meter reference number."]
+                if not validated_proof:
+                    proof_errors["proof_image"] = [
+                        "Upload a separate proof photo (purchase bill, permit, or handwritten challenge code beside the material)."
+                    ]
+                if not verify_verification_challenge(request.user.id, challenge_code):
+                    proof_errors["verification_code"] = [
+                        "Enter the active live challenge code (BB-XXXX) shown on your Upload page."
+                    ]
+                if proof_errors:
+                    first_err = next(iter(proof_errors.values()))[0]
+                    return JsonResponse({"ok": False, "error": first_err, "errors": proof_errors}, status=400)
+
             watermark_label = f"BuildBack • Seller #{request.user.id}"
             try:
                 uploaded_urls = [
@@ -946,12 +965,17 @@ def api_materials_collection_view(request):
                 material.site_pin_verified = pin_verified
                 material.is_direct_owner = is_direct_owner
                 material.owner_proof_url = owner_proof_url
-                if is_direct_owner:
-                    material.owner_verified = bool(pin_verified or (location_context == Material.CONTEXT_HOUSE and owner_proof_url))
-                    material.status = Material.STATUS_AVAILABLE
-                else:
+                if not is_direct_owner:
                     material.owner_verified = False
                     material.status = Material.STATUS_PENDING_OWNER
+                elif not pin_verified and not request.user.is_verified_owner:
+                    material.owner_verified = False
+                    material.status = Material.STATUS_PENDING_VERIFICATION
+                else:
+                    material.owner_verified = bool(
+                        pin_verified or request.user.is_verified_owner or (location_context == Material.CONTEXT_HOUSE and owner_proof_url)
+                    )
+                    material.status = Material.STATUS_AVAILABLE
                 if matched_site and not material.site_name:
                     material.site_name = matched_site.site_name
                 material.save()
@@ -1016,10 +1040,15 @@ def api_materials_collection_view(request):
                 {
                     "ok": True,
                     "pending_owner_approval": material.status == Material.STATUS_PENDING_OWNER,
+                    "pending_owner_verification": material.status == Material.STATUS_PENDING_VERIFICATION,
                     "message": (
                         f"Listing saved privately and sent to {material.property_owner_name} ({owner_email}) for owner approval before going live."
                         if material.status == Material.STATUS_PENDING_OWNER
-                        else "Material listing published."
+                        else (
+                            "Ownership proof received. Because you are not yet a verified site/property owner, this listing is held privately under Pending Proof until verified."
+                            if material.status == Material.STATUS_PENDING_VERIFICATION
+                            else "Material listing published."
+                        )
                     ),
                     "material": _serialize_material_item(material, loc),
                 },
@@ -1048,7 +1077,7 @@ def api_material_detail_view(request, pk):
         pk=pk,
     )
     if (
-        material.status == Material.STATUS_PENDING_OWNER
+        material.status in (Material.STATUS_PENDING_OWNER, Material.STATUS_PENDING_VERIFICATION)
         and material.seller_id != request.user.id
         and not request.user.is_staff
     ):
@@ -1376,6 +1405,7 @@ def api_my_listings_view(request):
         Material.STATUS_SOLD,
         Material.STATUS_UNDER_REVIEW,
         Material.STATUS_PENDING_OWNER,
+        Material.STATUS_PENDING_VERIFICATION,
     ):
         status_filter = "all"
 
@@ -1385,6 +1415,7 @@ def api_my_listings_view(request):
     sold_count = all_qs.filter(status=Material.STATUS_SOLD).count()
     review_count = all_qs.filter(status=Material.STATUS_UNDER_REVIEW).count()
     pending_owner_count = all_qs.filter(status=Material.STATUS_PENDING_OWNER).count()
+    pending_verify_count = all_qs.filter(status=Material.STATUS_PENDING_VERIFICATION).count()
     active_value = float(active_qs.aggregate(total=Sum("selling_price"))["total"] or 0)
     avg_discount_data = all_qs.filter(original_price__gt=0).aggregate(
         avg_pct=Avg(Cast((F("original_price") - F("selling_price")) * 100.0 / F("original_price"), FloatField()))
@@ -1418,11 +1449,12 @@ def api_my_listings_view(request):
             "ok": True,
             "status_filter": status_filter,
             "dashboard": {
-                "total_count": active_count + sold_count + review_count + pending_owner_count,
+                "total_count": active_count + sold_count + review_count + pending_owner_count + pending_verify_count,
                 "active_count": active_count,
                 "sold_count": sold_count,
                 "review_count": review_count,
                 "pending_owner_count": pending_owner_count,
+                "pending_verify_count": pending_verify_count,
                 "active_value": active_value,
                 "avg_discount": max(0, avg_discount),
                 "unacknowledged_sales_count": unacknowledged_sales_count,
@@ -1481,6 +1513,7 @@ def api_material_report_view(request, pk):
 
         # Auto-quarantine if reported by a nearby registered site owner or >= 2 unique reporters.
         quarantine = material.reports.count() >= 2
+        owner_quarantined = False
         if not quarantine and report.reason in (
             ListingReport.REASON_UNAUTHORIZED_SITE,
             ListingReport.REASON_STOLEN_PHOTOS,
@@ -1491,11 +1524,16 @@ def api_material_report_view(request, pk):
                     dist_m = haversine_km(float(loc.lat), float(loc.lng), float(site.lat), float(site.lng)) * 1000.0
                     if dist_m <= max(500.0, float(site.radius_meters)):
                         quarantine = True
+                        owner_quarantined = True
                         break
 
         if quarantine and material.status == Material.STATUS_AVAILABLE:
             material.status = Material.STATUS_UNDER_REVIEW
-            material.save(update_fields=["status"])
+            material.owner_verified = False
+            material.save(update_fields=["status", "owner_verified"])
+            if owner_quarantined and material.seller.is_verified_owner:
+                material.seller.is_verified_owner = False
+                material.seller.save(update_fields=["is_verified_owner"])
             security_logger.warning(
                 "Material quarantined under review id=%s reason=%s reporter=%s",
                 material.id,
@@ -1601,10 +1639,41 @@ def api_sites_collection_view(request):
         )
         site.set_pin(form.cleaned_data["site_pin"])
         site.save()
-        security_logger.info("Construction site protected id=%s owner=%s", site.id, request.user.id)
+
+        # Retroactively quarantine unverified third-party listings already posted inside this newly protected plot
+        quarantined_existing_count = 0
+        other_active = Material.objects.filter(
+            status=Material.STATUS_AVAILABLE,
+            site_pin_verified=False,
+        ).exclude(seller=request.user)
+        other_loc_map = {
+            loc.owner_id: loc
+            for loc in Location.objects.filter(
+                owner_type=Location.OWNER_MATERIAL,
+                owner_id__in=list(other_active.values_list("id", flat=True)),
+            )
+        }
+        for other_mat in other_active:
+            mat_loc = other_loc_map.get(other_mat.id)
+            if not mat_loc:
+                continue
+            dist_m = haversine_km(float(mat_loc.lat), float(mat_loc.lng), float(site.lat), float(site.lng)) * 1000.0
+            if dist_m <= float(site.radius_meters):
+                other_mat.status = Material.STATUS_UNDER_REVIEW
+                other_mat.owner_verified = False
+                other_mat.save(update_fields=["status", "owner_verified"])
+                quarantined_existing_count += 1
+
+        security_logger.info(
+            "Construction site protected id=%s owner=%s quarantined_existing=%s",
+            site.id,
+            request.user.id,
+            quarantined_existing_count,
+        )
         return JsonResponse(
             {
                 "ok": True,
+                "quarantined_existing_count": quarantined_existing_count,
                 "site": {
                     "id": site.id,
                     "site_name": site.site_name,
@@ -1711,6 +1780,50 @@ def api_site_check_view(request):
             "requires_pin": not is_owner,
             "site_name": site.site_name,
             "distance_meters": round(dist_m) if dist_m is not None else 0,
+        }
+    )
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_material_verify_ownership_view(request, pk):
+    if not request.user.is_staff:
+        return JsonResponse({"ok": False, "error": "Staff moderator access required."}, status=403)
+
+    material = get_object_or_404(Material.objects.select_related("seller"), pk=pk)
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    decision = str(payload.get("decision") or "").strip().lower()
+    if decision not in ("approve", "reject"):
+        return JsonResponse({"ok": False, "error": "Decision must be approve or reject."}, status=400)
+
+    with transaction.atomic():
+        if decision == "approve":
+            material.status = Material.STATUS_AVAILABLE
+            material.owner_verified = True
+            material.save(update_fields=["status", "owner_verified"])
+            if not material.seller.is_verified_owner:
+                material.seller.is_verified_owner = True
+                material.seller.save(update_fields=["is_verified_owner"])
+            security_logger.info("Moderator approved ownership proof material=%s staff=%s", material.id, request.user.id)
+        else:
+            material.status = Material.STATUS_UNDER_REVIEW
+            material.owner_verified = False
+            material.save(update_fields=["status", "owner_verified"])
+            if material.seller.is_verified_owner:
+                material.seller.is_verified_owner = False
+                material.seller.save(update_fields=["is_verified_owner"])
+            security_logger.warning("Moderator rejected self-claimed ownership material=%s staff=%s", material.id, request.user.id)
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "status": material.status,
+            "owner_verified": material.owner_verified,
+            "seller_is_verified_owner": material.seller.is_verified_owner,
         }
     )
 

@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, ImageStat
 
 from marketplace.models import ConstructionSite, MaterialImage
 from marketplace.security import clear_rate_limit, is_rate_limited, record_failure
@@ -193,6 +193,41 @@ def check_duplicate_third_party_images(
 
         fingerprints.append((sha256_hex, dhash_hex))
     return fingerprints
+
+
+def validate_proof_image(
+    proof_file,
+    *,
+    material_fingerprints: list[tuple[str, str]],
+    user,
+) -> None:
+    """Ensure private ownership proof photo is genuine, non-blank, and distinct from material/third-party photos."""
+    sha_hex, dhash_hex, (width, height) = compute_image_fingerprints(proof_file)
+    proof_file.seek(0)
+    with Image.open(proof_file) as img:
+        gray = img.convert("L")
+        stddev = ImageStat.Stat(gray).stddev[0]
+    proof_file.seek(0)
+
+    if width >= 32 and height >= 32 and stddev < 2.0:
+        raise ValidationError(
+            "Ownership proof image appears blank or solid-colored. Upload a clear photo of your bill, permit, or handwritten code beside the material."
+        )
+
+    mat_shas = {row[0] for row in material_fingerprints if row[0]}
+    if sha_hex in mat_shas:
+        raise ValidationError(
+            "Ownership proof cannot be the exact same photo as the material listing image. Upload your bill, permit, or code photo separately."
+        )
+
+    if width >= 32 and height >= 32 and dhash_hex not in UNIFORM_HASHES:
+        for _mat_sha, mat_dhash in material_fingerprints:
+            if mat_dhash and mat_dhash not in UNIFORM_HASHES and hamming_distance_hex(dhash_hex, mat_dhash) <= 6:
+                raise ValidationError(
+                    "Ownership proof photo visually matches the material image. Capture your separate invoice, property document, or handwritten code photo."
+                )
+
+    check_duplicate_third_party_images([proof_file], user=user)
 
 
 def sanitize_and_watermark_image(uploaded_file, watermark_text: str | None = None) -> tuple[bytes, str, str]:

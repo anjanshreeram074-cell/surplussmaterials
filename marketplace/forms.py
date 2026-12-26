@@ -82,6 +82,7 @@ class RegisterForm(forms.Form):
             phone=self.cleaned_data["phone"],
             password=self.cleaned_data["password1"],
             is_email_verified=False,
+            is_verified_owner=False,
         )
 
 
@@ -229,11 +230,14 @@ class MaterialForm(forms.ModelForm):
     owner_proof_type = forms.ChoiceField(
         choices=[
             ("", "Not provided"),
-            ("challenge_photo", "Photo with handwritten verification code"),
-            ("purchase_invoice", "Purchase bill / delivery challan"),
+            ("purchase_invoice", "Original Purchase Invoice / GST Bill"),
+            ("utility_bill", "House Electricity / Water Bill"),
+            ("authorization_letter", "Signed Property / Site Owner Authorization Letter"),
+            ("challenge_photo", "Handwritten Code Photo Beside Material"),
         ],
         required=False,
     )
+    owner_doc_ref = forms.CharField(max_length=120, required=False)
     verification_code = forms.CharField(max_length=16, required=False)
     site_authorization_pin = forms.CharField(
         max_length=32,
@@ -263,6 +267,7 @@ class MaterialForm(forms.ModelForm):
             "property_owner_email",
             "property_owner_phone",
             "owner_proof_type",
+            "owner_doc_ref",
             "verification_code",
         ]
         widgets = {
@@ -321,6 +326,18 @@ class MaterialForm(forms.ModelForm):
 
     def clean_verification_code(self):
         return (self.cleaned_data.get("verification_code") or "").strip().upper()
+
+    def clean_owner_doc_ref(self):
+        raw = re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("owner_doc_ref", "")).strip()
+        if not raw:
+            return ""
+        compact = re.sub(r"[^a-z0-9]", "", raw.lower())
+        dummy_refs = {"12345", "123456", "00000", "000000", "11111", "test1", "dummy", "fake1", "none", "na"}
+        if len(compact) < 5 or compact in dummy_refs or len(set(compact)) <= 1:
+            raise forms.ValidationError(
+                "Enter a real Invoice, GST Bill, Permit, RERA, or Property Meter ID (at least 5 characters)."
+            )
+        return raw
 
     def clean(self):
         cleaned = super().clean()

@@ -66,6 +66,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True, max_length=254)
     role = models.CharField(max_length=16, choices=ROLE_CHOICES, default=ROLE_BUYER, db_index=True)
     is_email_verified = models.BooleanField(default=True, db_index=True)
+    is_verified_owner = models.BooleanField(default=True, db_index=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     date_joined = models.DateTimeField(default=timezone.now)
@@ -227,11 +228,13 @@ class Material(models.Model):
     STATUS_SOLD = "sold"
     STATUS_UNDER_REVIEW = "under_review"
     STATUS_PENDING_OWNER = "pending_owner"
+    STATUS_PENDING_VERIFICATION = "pending_verify"
     STATUS_CHOICES = [
         (STATUS_AVAILABLE, "Available"),
         (STATUS_SOLD, "Sold"),
         (STATUS_UNDER_REVIEW, "Under Review"),
         (STATUS_PENDING_OWNER, "Pending Owner Approval"),
+        (STATUS_PENDING_VERIFICATION, "Pending Ownership Verification"),
     ]
 
     CONTEXT_SITE = "construction_site"
@@ -278,6 +281,7 @@ class Material(models.Model):
     property_owner_email = models.EmailField(max_length=254, blank=True, default="")
     property_owner_phone = models.CharField(max_length=20, blank=True, default="")
     owner_proof_type = models.CharField(max_length=32, blank=True, default="")
+    owner_doc_ref = models.CharField(max_length=120, blank=True, default="")
     owner_proof_url = models.URLField(max_length=500, blank=True, default="")
     verification_code = models.CharField(max_length=16, blank=True, default="")
     owner_verified = models.BooleanField(default=False)

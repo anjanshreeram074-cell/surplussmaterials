@@ -18,8 +18,8 @@ from .models import (
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    list_display = ("email", "name", "phone", "role", "is_email_verified", "is_active", "is_staff")
-    list_filter = ("role", "is_email_verified", "is_active", "is_staff")
+    list_display = ("email", "name", "phone", "role", "is_email_verified", "is_verified_owner", "is_active", "is_staff")
+    list_filter = ("role", "is_email_verified", "is_verified_owner", "is_active", "is_staff")
     search_fields = ("email", "name", "phone")
     ordering = ("-date_joined",)
 
@@ -45,11 +45,43 @@ class MaterialImageInline(admin.TabularInline):
     extra = 1
 
 
+@admin.action(description="Approve ownership proof & publish selected materials")
+def approve_ownership_proof(modeladmin, request, queryset):
+    for mat in queryset.select_related("seller"):
+        mat.status = Material.STATUS_AVAILABLE
+        mat.owner_verified = True
+        mat.save(update_fields=["status", "owner_verified"])
+        if not mat.seller.is_verified_owner:
+            mat.seller.is_verified_owner = True
+            mat.seller.save(update_fields=["is_verified_owner"])
+
+
+@admin.action(description="Reject as unauthorized impostor & revoke owner verification")
+def reject_unauthorized_claim(modeladmin, request, queryset):
+    for mat in queryset.select_related("seller"):
+        mat.status = Material.STATUS_UNDER_REVIEW
+        mat.owner_verified = False
+        mat.save(update_fields=["status", "owner_verified"])
+        if mat.seller.is_verified_owner:
+            mat.seller.is_verified_owner = False
+            mat.seller.save(update_fields=["is_verified_owner"])
+
+
 @admin.register(Material)
 class MaterialAdmin(admin.ModelAdmin):
-    list_display = ("name", "category", "quantity", "unit", "selling_price", "condition", "status", "created_at")
-    list_filter = ("category", "condition", "status")
-    search_fields = ("name", "seller__name", "seller__email")
+    list_display = (
+        "name",
+        "category",
+        "location_context",
+        "is_direct_owner",
+        "owner_doc_ref",
+        "owner_verified",
+        "status",
+        "created_at",
+    )
+    list_filter = ("category", "condition", "status", "location_context", "owner_verified")
+    search_fields = ("name", "owner_doc_ref", "seller__name", "seller__email")
+    actions = [approve_ownership_proof, reject_unauthorized_claim]
     inlines = [MaterialImageInline]
 
 
