@@ -20,6 +20,10 @@ function VerifyEmailInner() {
     if (typeof window === "undefined") return "";
     return new URLSearchParams(window.location.search).get("next") || "";
   });
+  const [deliveryWarn] = useState(() => {
+    if (typeof window === "undefined") return "";
+    return new URLSearchParams(window.location.search).get("warn") || "";
+  });
 
   useEffect(() => {
     if (!loading && user?.is_email_verified) {
@@ -67,7 +71,10 @@ function VerifyEmailInner() {
         setError(res.data?.error || "Could not send a new verification code.");
         return;
       }
-      setStatusMsg(res.data?.message || "A fresh 6-digit verification code has been sent to your email.");
+      setStatusMsg(res.data?.delivery_warning ? "" : res.data?.message || "A fresh 6-digit verification code has been sent to your email.");
+      if (res.data?.delivery_warning) {
+        setError(res.data.delivery_warning);
+      }
     } catch (_err) {
       setError("Network error while requesting a new code.");
     } finally {
@@ -96,9 +103,9 @@ function VerifyEmailInner() {
             publishing materials or registering protected construction sites.
           </p>
 
-          {error ? (
+          {error || deliveryWarn ? (
             <div className="alert-inline" role="alert" style={{ marginBottom: "1rem" }}>
-              {error}
+              {error || deliveryWarn}
             </div>
           ) : null}
 

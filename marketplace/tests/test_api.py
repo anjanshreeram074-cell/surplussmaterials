@@ -822,6 +822,15 @@ class NextJsApiTests(TestCase):
             )
         self.assertEqual(missing_dom.status_code, 400)
 
+        # Domain typo detection suggests the intended real provider
+        typo = self.client.post(
+            reverse("api_check_email"),
+            data=json.dumps({"email": "ananya@gmial.com"}),
+            content_type="application/json",
+        )
+        self.assertEqual(typo.status_code, 400)
+        self.assertIn("gmail.com", typo.json()["error"])
+
         # Valid real email domain passes DNS resolution
         with patch("marketplace.services.email_validation.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("142.250.1.1", 25))]):
             ok_resp = self.client.post(
@@ -831,6 +840,50 @@ class NextJsApiTests(TestCase):
             )
         self.assertEqual(ok_resp.status_code, 200)
         self.assertTrue(ok_resp.json()["valid"])
+
+        # Resend HTTPS API path works when EMAIL_BACKEND is not locmem and RESEND_API_KEY is configured
+        from marketplace.services.email_validation import send_transactional_email
+
+        class FakeHttpResp:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        with override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend"):
+            with patch.dict("os.environ", {"RESEND_API_KEY": "re_test_123"}):
+                with patch("marketplace.services.email_validation.urllib.request.urlopen", return_value=FakeHttpResp()) as mock_open:
+                    sent, warn = send_transactional_email(
+                        subject="OTP",
+                        message="123456",
+                        recipient_list=["ananya@gmail.com"],
+                    )
+        self.assertTrue(sent)
+        self.assertEqual(warn, "")
+        mock_open.assert_called_once()
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend")
+    def test_register_handles_smtp_connection_failure_gracefully(self):
+        with patch("marketplace.services.email_validation.send_mail", side_effect=OSError("SMTP port blocked")):
+            reg = self.client.post(
+                reverse("api_register"),
+                data=json.dumps(
+                    {
+                        "name": "SMTP Fallback User",
+                        "phone": "+91 9876543261",
+                        "email": "smtpfallback@buildback.test",
+                        "password1": "StrongPass#2026",
+                        "password2": "StrongPass#2026",
+                    }
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(reg.status_code, 201)
+        body = reg.json()
+        self.assertTrue(body["requires_email_verification"])
+        self.assertFalse(body["email_sent"])
+        self.assertTrue(bool(body["delivery_warning"]))
 
     @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
     def test_password_reset_email_otp_and_site_pin_rate_limiting(self):

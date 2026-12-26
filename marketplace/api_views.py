@@ -62,7 +62,11 @@ from .security import (
 from .services.calculator import VEHICLE_DEFAULTS
 from .services.cloudinary_service import upload_material_image, validate_image_file, validate_uploaded_images
 from .services.distance import get_road_distance, haversine_km
-from .services.email_validation import generate_email_otp_code, validate_real_email_address
+from .services.email_validation import (
+    generate_email_otp_code,
+    send_transactional_email,
+    validate_real_email_address,
+)
 from .services.search import resolve_buyer_location, search_materials
 from .services.site_security import (
     check_duplicate_third_party_images,
@@ -111,7 +115,7 @@ def _serialize_user(user: User) -> dict:
     }
 
 
-def _issue_and_send_email_otp(user: User) -> str:
+def _issue_and_send_email_otp(user: User) -> tuple[str, bool, str]:
     raw_code = generate_email_otp_code()
     EmailVerificationCode.objects.filter(user=user, is_used=False).update(is_used=True)
     otp = EmailVerificationCode(
@@ -120,18 +124,16 @@ def _issue_and_send_email_otp(user: User) -> str:
     )
     otp.set_code(raw_code)
     otp.save()
-    send_mail(
+    delivered, warning = send_transactional_email(
         subject="BuildBack Email Verification Code",
         message=(
             f"Hi {user.name},\n\n"
             f"Your BuildBack verification code is: {raw_code}\n\n"
             "This code expires in 10 minutes. Enter it to verify your email address before listing materials."
         ),
-        from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "BuildBack <no-reply@buildback.local>"),
         recipient_list=[user.email],
-        fail_silently=False,
     )
-    return raw_code
+    return raw_code, delivered, warning
 
 
 def _frontend_base_url(request) -> str:
@@ -374,14 +376,16 @@ def api_register_view(request):
     form = RegisterForm(data=payload)
     if form.is_valid():
         user = form.save()
-        _issue_and_send_email_otp(user)
+        _otp_code, delivered, warning = _issue_and_send_email_otp(user)
         login(request, user)
-        security_logger.info("API user registered id=%s ip=%s", user.id, ip)
+        security_logger.info("API user registered id=%s email_sent=%s ip=%s", user.id, delivered, ip)
         return JsonResponse(
             {
                 "ok": True,
                 "user": _serialize_user(user),
                 "requires_email_verification": True,
+                "email_sent": delivered,
+                "delivery_warning": warning,
                 "next": "/verify-email",
             },
             status=201,
@@ -451,9 +455,20 @@ def api_send_email_otp_view(request):
             status=429,
         )
 
-    _issue_and_send_email_otp(request.user)
-    security_logger.info("Email verification OTP sent user=%s ip=%s", request.user.id, ip)
-    return JsonResponse({"ok": True, "message": f"Verification code sent to {request.user.email}."})
+    _otp_code, delivered, warning = _issue_and_send_email_otp(request.user)
+    security_logger.info("Email verification OTP sent user=%s email_sent=%s ip=%s", request.user.id, delivered, ip)
+    return JsonResponse(
+        {
+            "ok": True,
+            "email_sent": delivered,
+            "delivery_warning": warning,
+            "message": (
+                f"Verification code sent to {request.user.email}."
+                if delivered
+                else warning
+            ),
+        }
+    )
 
 
 @never_cache
@@ -1014,7 +1029,7 @@ def api_materials_collection_view(request):
 
             if not is_direct_owner and raw_approval_token:
                 approval_link = f"{_frontend_base_url(request)}/owner-approval/{raw_approval_token}"
-                send_mail(
+                send_transactional_email(
                     subject=f"BuildBack Owner Approval Needed: {material.name}",
                     message=(
                         f"Hello {material.property_owner_name},\n\n"
@@ -1024,9 +1039,7 @@ def api_materials_collection_view(request):
                         f"Review photos and approve or report as unauthorized here:\n{approval_link}\n\n"
                         "This approval link expires in 48 hours."
                     ),
-                    from_email=getattr(settings, "DEFAULT_FROM_EMAIL", "BuildBack <no-reply@buildback.local>"),
                     recipient_list=[owner_email],
-                    fail_silently=False,
                 )
 
             security_logger.info(

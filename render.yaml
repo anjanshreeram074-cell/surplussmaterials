@@ -55,6 +55,10 @@ services:
         value: "True"
       - key: DEFAULT_FROM_EMAIL
         sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: BREVO_API_KEY
+        sync: false
 
   - type: web
     name: buildback-web

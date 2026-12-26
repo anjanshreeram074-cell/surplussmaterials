@@ -76,7 +76,12 @@ export default function RegisterPage() {
         return;
       }
       await refresh();
-      router.replace(res.data?.next || "/verify-email");
+      const dest = res.data?.next || "/verify-email";
+      const targetUrl =
+        res.data?.delivery_warning && dest === "/verify-email"
+          ? `${dest}?warn=${encodeURIComponent(res.data.delivery_warning)}`
+          : dest;
+      router.replace(targetUrl);
     } catch (_err) {
       setTopError("Network error during registration.");
     } finally {
