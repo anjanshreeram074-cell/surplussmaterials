@@ -47,7 +47,8 @@ export default function ForgotPasswordPage() {
               </p>
               <div className="inner-block" style={{ marginBottom: "1.25rem" }}>
                 <p className="label-muted" style={{ margin: 0 }}>
-                  Running locally without SMTP configured? Check the Django backend terminal for the generated reset link.
+                  Didn&apos;t see it right away? Check your Spam or Promotions folder, or retry after verifying email
+                  delivery settings.
                 </p>
               </div>
               <Link href="/login" className="btn btn-primary btn-block">

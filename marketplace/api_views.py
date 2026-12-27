@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 
 from django.conf import settings
 from django.contrib.auth import login, logout
-from django.contrib.auth.forms import PasswordResetForm, SetPasswordForm
+from django.contrib.auth.forms import SetPasswordForm
 from django.contrib.auth.tokens import default_token_generator
 from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
@@ -37,6 +37,7 @@ from .forms import (
     RegisterForm,
     RoleChoiceForm,
     SiteDisputeForm,
+    TransactionalPasswordResetForm,
     normalize_phone_digits,
 )
 from .models import (
@@ -577,7 +578,7 @@ def api_forgot_password_view(request):
             status=429,
         )
 
-    form = PasswordResetForm(data={"email": (payload.get("email") or "").strip()})
+    form = TransactionalPasswordResetForm(data={"email": (payload.get("email") or "").strip()})
     if form.is_valid():
         email = form.cleaned_data["email"].strip().lower()
         frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000").strip()

@@ -4,6 +4,7 @@ import secrets
 import socket
 import urllib.error
 import urllib.request
+from email.utils import parseaddr
 
 from django.conf import settings
 from django.core.cache import cache
@@ -192,11 +193,14 @@ def send_transactional_email(
 
     resend_key = os.getenv("RESEND_API_KEY", "").strip()
     brevo_key = os.getenv("BREVO_API_KEY", "").strip()
+    sender_name, parsed_addr = parseaddr(sender)
+    sender_addr = parsed_addr or sender.strip()
+    last_error = ""
 
     if not is_locmem and resend_key:
         resend_sender = (
             "BuildBack <onboarding@resend.dev>"
-            if sender.strip().lower().endswith((".local", ".local>"))
+            if sender_addr.lower().endswith(".local")
             else sender
         )
         try:
@@ -224,14 +228,15 @@ def send_transactional_email(
         except (urllib.error.URLError, OSError, ValueError) as exc:
             detail = _extract_provider_error(exc)
             security_logger.error("Resend email delivery failed recipients=%s err=%s", recipient_list, detail)
-            return False, f"Resend email failed ({detail})."
+            last_error = f"Resend email failed ({detail})."
+            if not brevo_key:
+                return False, last_error
 
     if not is_locmem and brevo_key:
-        sender_addr = sender.split("<")[-1].rstrip("> ").strip()
         try:
             payload = json.dumps(
                 {
-                    "sender": {"name": "BuildBack", "email": sender_addr},
+                    "sender": {"name": sender_name or "BuildBack", "email": sender_addr},
                     "to": [{"email": addr} for addr in recipient_list],
                     "subject": subject,
                     "textContent": message,
@@ -253,7 +258,8 @@ def send_transactional_email(
         except (urllib.error.URLError, OSError, ValueError) as exc:
             detail = _extract_provider_error(exc)
             security_logger.error("Brevo email delivery failed recipients=%s err=%s", recipient_list, detail)
-            return False, f"Brevo email failed ({detail})."
+            err_msg = f"Brevo email failed ({detail})."
+            return False, f"{last_error} {err_msg}".strip()
 
     try:
         send_mail(

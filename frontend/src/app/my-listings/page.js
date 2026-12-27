@@ -579,6 +579,14 @@ export default function MyListingsPage() {
             Overlapping claims are blocked, and verified neighbors on their own plots remain unaffected.
           </p>
 
+          {!user.is_email_verified ? (
+            <div className="inner-block" style={{ marginBottom: "1rem", background: "#fdf4e8", border: "1px solid var(--ochre)" }}>
+              <strong>Email verification required:</strong>{" "}
+              <Link href="/verify-email?next=/my-listings">Verify {user.email} via 6-digit OTP</Link> before registering
+              a protected construction site.
+            </div>
+          ) : null}
+
           {user.is_seller ? (
             <form className="form-grid" onSubmit={handleCreateSite} style={{ marginBottom: "1rem" }}>
               <div className="form-row-2">

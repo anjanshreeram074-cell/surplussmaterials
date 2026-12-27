@@ -22,7 +22,14 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_GET, require_POST
 
-from .forms import LoginForm, MaterialForm, RegisterForm, RoleChoiceForm, normalize_phone_digits
+from .forms import (
+    LoginForm,
+    MaterialForm,
+    RegisterForm,
+    RoleChoiceForm,
+    TransactionalPasswordResetForm,
+    normalize_phone_digits,
+)
 from .models import Location, Material, MaterialImage, User
 from .security import (
     clear_rate_limit,
@@ -951,11 +958,11 @@ def forgot_password_view(request):
     ip = get_client_ip(request)
     if request.method == "POST" and hit_rate_limit("pwd_reset", f"ip:{ip}", limit=5, window_seconds=600):
         security_logger.warning("Password reset rate limit exceeded ip=%s", ip)
-        form = PasswordResetForm(request.POST)
+        form = TransactionalPasswordResetForm(request.POST)
         form.add_error(None, "Too many reset requests. Please wait a few minutes and try again.")
         return render(request, "marketplace/password_reset.html", {"form": form}, status=429)
 
-    form = PasswordResetForm(request.POST or None)
+    form = TransactionalPasswordResetForm(request.POST or None)
     if request.method == "POST" and form.is_valid():
         email = form.cleaned_data["email"].strip().lower()
         if hit_rate_limit("pwd_reset_email", email, limit=5, window_seconds=900):

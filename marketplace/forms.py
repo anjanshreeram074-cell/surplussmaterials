@@ -3,10 +3,12 @@ from decimal import Decimal
 
 from django import forms
 from django.contrib.auth import authenticate
+from django.contrib.auth.forms import PasswordResetForm
 from django.contrib.auth.password_validation import validate_password
+from django.template.loader import render_to_string
 
 from .models import ConstructionSite, ListingReport, Material, MaterialPurchase, User
-from .services.email_validation import validate_real_email_address
+from .services.email_validation import send_transactional_email, validate_real_email_address
 
 
 def normalize_phone_digits(raw_phone: str) -> str:
@@ -338,6 +340,28 @@ class MaterialForm(forms.ModelForm):
                 "Enter a real Invoice, GST Bill, Permit, RERA, or Property Meter ID (at least 5 characters)."
             )
         return raw
+
+
+class TransactionalPasswordResetForm(PasswordResetForm):
+    """Send password reset emails via HTTPS provider (Resend/Brevo) or Django email backend."""
+
+    def send_mail(
+        self,
+        subject_template_name,
+        email_template_name,
+        context,
+        from_email,
+        to_email,
+        html_email_template_name=None,
+    ):
+        subject = "".join(render_to_string(subject_template_name, context).splitlines())
+        body = render_to_string(email_template_name, context)
+        send_transactional_email(
+            subject=subject,
+            message=body,
+            recipient_list=[to_email],
+            from_email=from_email,
+        )
 
     def clean(self):
         cleaned = super().clean()
