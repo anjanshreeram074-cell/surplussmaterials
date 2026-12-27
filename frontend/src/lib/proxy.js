@@ -92,6 +92,7 @@ export async function proxyToBackend(request) {
   const hasBody = method !== "GET" && method !== "HEAD";
   const body = hasBody ? await request.arrayBuffer() : undefined;
 
+  const timeoutMs = url.pathname === "/api/health/" ? 8500 : 18000;
   let upstream;
   try {
     upstream = await fetch(targetUrl, {
@@ -99,11 +100,19 @@ export async function proxyToBackend(request) {
       headers,
       body: hasBody && body.byteLength > 0 ? body : undefined,
       redirect: "manual",
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return Response.json(
-      { ok: false, error: "Backend API is temporarily unreachable." },
-      { status: 502 }
+      { ok: false, waking: true, error: "Backend server is waking up from idle sleep. Retrying automatically..." },
+      { status: 503 }
+    );
+  }
+
+  if (upstream.status >= 502) {
+    return Response.json(
+      { ok: false, waking: true, error: "Backend service is starting up on Render. Retrying automatically..." },
+      { status: 503 }
     );
   }
 

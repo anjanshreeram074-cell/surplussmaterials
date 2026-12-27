@@ -29,7 +29,7 @@ export default function AppShell({
 }) {
   const pathname = usePathname();
   const router = useRouter();
-  const { user, counts, config, loading, refresh } = useAuth();
+  const { user, counts, config, loading, backendUnavailable, refresh } = useAuth();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -37,11 +37,11 @@ export default function AppShell({
   const isPublic = isPublicRoute(cleanPath);
 
   useEffect(() => {
-    if (!loading && !user && !isPublic) {
+    if (!loading && !backendUnavailable && !user && !isPublic) {
       const target = cleanPath === "/" ? "/login/" : `/login/?next=${encodeURIComponent(pathname || "/")}`;
       router.replace(target);
     }
-  }, [loading, user, isPublic, cleanPath, pathname, router]);
+  }, [loading, backendUnavailable, user, isPublic, cleanPath, pathname, router]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -67,16 +67,25 @@ export default function AppShell({
     router.push(q ? `/browse?q=${encodeURIComponent(q)}` : "/browse");
   }
 
-  if (!isPublic && (loading || !user)) {
+  if (!isPublic && (loading || backendUnavailable || !user)) {
     return (
       <div className="nova-outer">
         <div className="nova-shell nova-shell--auth">
           <div className="nova-main-wrap">
             <div className="auth-wrap">
-              <div className="card" style={{ textAlign: "center" }}>
+              <div className="card" style={{ textAlign: "center", display: "grid", gap: "0.75rem" }}>
                 <p className="label-muted" style={{ margin: 0 }}>
-                  Checking session...
+                  {backendUnavailable
+                    ? "Backend server is waking up on Render (free tier cold start takes ~20–40 seconds)..."
+                    : "Connecting to backend & checking session..."}
                 </p>
+                {backendUnavailable ? (
+                  <div>
+                    <button type="button" className="btn btn-primary btn-sm" onClick={() => refresh()}>
+                      Retry Connection
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </div>
           </div>
@@ -323,6 +332,29 @@ export default function AppShell({
           </div>
 
           <main id="main-content" style={{ flex: 1 }}>
+            {backendUnavailable ? (
+              <div
+                className="inner-block"
+                role="status"
+                style={{
+                  marginBottom: "1rem",
+                  background: "#fdf4e8",
+                  border: "1px solid var(--ochre)",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "0.75rem",
+                  flexWrap: "wrap",
+                }}
+              >
+                <div style={{ fontSize: "13px" }}>
+                  <strong>Backend is waking up:</strong> Render&apos;s free server sleeps when idle and takes ~20–40s to start.
+                </div>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => refresh()}>
+                  Retry Connection
+                </button>
+              </div>
+            ) : null}
             {user && !user.is_email_verified && cleanPath !== "/verify-email" ? (
               <div
                 className="inner-block"

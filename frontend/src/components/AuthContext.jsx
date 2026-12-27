@@ -27,6 +27,7 @@ export function AuthProvider({ children }) {
     contact_address: "Bengaluru, India",
   });
   const [loading, setLoading] = useState(true);
+  const [backendUnavailable, setBackendUnavailable] = useState(false);
 
   const refresh = useCallback(async () => {
     try {
@@ -34,6 +35,11 @@ export function AuthProvider({ children }) {
       if (res.data?.config) {
         setConfig((prev) => mergeServerConfig(prev, res.data.config));
       }
+      if (res.status === 0 || res.status >= 502) {
+        setBackendUnavailable(true);
+        return;
+      }
+      setBackendUnavailable(false);
       if (res.ok && res.data.user) {
         setUser(res.data.user);
         setCounts(res.data.counts || { browse: 0, my_listings: 0 });
@@ -42,7 +48,7 @@ export function AuthProvider({ children }) {
         setCounts({ browse: 0, my_listings: 0 });
       }
     } catch (_err) {
-      setUser(null);
+      setBackendUnavailable(true);
     } finally {
       setLoading(false);
     }
@@ -56,6 +62,11 @@ export function AuthProvider({ children }) {
         if (res.data?.config) {
           setConfig((prev) => mergeServerConfig(prev, res.data.config));
         }
+        if (res.status === 0 || res.status >= 502) {
+          setBackendUnavailable(true);
+          return;
+        }
+        setBackendUnavailable(false);
         if (res.ok && res.data.user) {
           setUser(res.data.user);
           setCounts(res.data.counts || { browse: 0, my_listings: 0 });
@@ -65,7 +76,7 @@ export function AuthProvider({ children }) {
         }
       })
       .catch(() => {
-        if (active) setUser(null);
+        if (active) setBackendUnavailable(true);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -76,7 +87,9 @@ export function AuthProvider({ children }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, setUser, counts, setCounts, config, loading, refresh }}>
+    <AuthContext.Provider
+      value={{ user, setUser, counts, setCounts, config, loading, backendUnavailable, refresh }}
+    >
       {children}
     </AuthContext.Provider>
   );

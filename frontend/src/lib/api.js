@@ -9,8 +9,9 @@ export async function ensureCsrf() {
   await fetch("/api/auth/csrf/", { credentials: "include" });
 }
 
-export async function apiFetch(path, options = {}) {
-  const method = (options.method || "GET").toUpperCase();
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function executeFetchWithCsrf(path, options, method) {
   if (method !== "GET" && method !== "HEAD" && !getCsrfToken()) {
     await ensureCsrf();
   }
@@ -44,6 +45,47 @@ export async function apiFetch(path, options = {}) {
       });
     }
   }
+  return resp;
+}
+
+export async function apiFetch(path, options = {}) {
+  const method = (options.method || "GET").toUpperCase();
+  const maxRetries = options.noRetry ? 0 : 4;
+
+  let resp = null;
+  let networkError = false;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    networkError = false;
+    try {
+      resp = await executeFetchWithCsrf(path, options, method);
+    } catch {
+      networkError = true;
+      resp = null;
+    }
+
+    const isTransientBackendSleep = networkError || (resp && resp.status >= 502);
+    if (!isTransientBackendSleep || attempt === maxRetries) {
+      break;
+    }
+
+    if (path !== "/api/health/") {
+      fetch("/api/health/", { credentials: "include" }).catch(() => {});
+    }
+    await sleep(3000 + attempt * 1500);
+  }
+
+  if (networkError || !resp) {
+    return {
+      status: 0,
+      ok: false,
+      data: {
+        ok: false,
+        waking: true,
+        error: "Backend service is waking up or temporarily unreachable. Please retry in a few seconds.",
+      },
+    };
+  }
 
   let data;
   try {
@@ -67,7 +109,8 @@ export async function apiFetch(path, options = {}) {
     } else if (resp.status >= 502) {
       data = {
         ok: false,
-        error: "Backend service is starting up or temporarily unreachable. Please retry in a few seconds.",
+        waking: true,
+        error: "Backend service is starting up on Render. Please wait a few seconds and retry.",
       };
     } else {
       data = { ok: false, error: "Invalid server response." };
