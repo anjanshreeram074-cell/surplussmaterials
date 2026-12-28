@@ -36,7 +36,25 @@ function LoginFormInner() {
         setError(res.data?.error || "Unable to sign in.");
         return;
       }
+      if (res.data?.requires_login_verification) {
+        if (typeof window !== "undefined") {
+          window.sessionStorage.setItem(
+            "bb_login_challenge",
+            JSON.stringify({
+              masked_email: res.data.masked_email || "",
+              masked_phone: res.data.masked_phone || "",
+              delivery_warning: res.data.delivery_warning || "",
+            })
+          );
+        }
+        router.replace(`/verify-email?mode=login&next=${encodeURIComponent(safeNext)}`);
+        return;
+      }
       await refresh();
+      if (res.data?.requires_email_verification) {
+        router.replace("/verify-email");
+        return;
+      }
       router.replace(safeNext);
     } catch (_err) {
       setError("Network error while signing in.");

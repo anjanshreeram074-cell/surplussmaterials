@@ -249,6 +249,10 @@ EMAIL_STRICT_DOMAIN_CHECK = os.getenv(
     "EMAIL_STRICT_DOMAIN_CHECK",
     "False" if "test" in sys.argv else "True",
 ).lower() in ("true", "1", "yes")
+REQUIRE_LOGIN_OTP = os.getenv(
+    "REQUIRE_LOGIN_OTP",
+    "False" if "test" in sys.argv else "True",
+).lower() in ("true", "1", "yes")
 MAX_UPLOAD_IMAGES = 5
 MAX_IMAGE_SIZE_BYTES = 5 * 1024 * 1024  # 5 MB
 ALLOWED_IMAGE_TYPES = ("image/jpeg", "image/png", "image/webp")

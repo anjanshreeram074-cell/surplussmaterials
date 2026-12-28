@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api";
 import { useAuth } from "./AuthContext";
 
-const PUBLIC_PATHS = new Set(["/login", "/register", "/forgot-password"]);
+const PUBLIC_PATHS = new Set(["/login", "/register", "/forgot-password", "/verify-email"]);
 
 function normalizePath(pathname) {
   if (!pathname) return "/";
@@ -355,7 +355,7 @@ export default function AppShell({
                 </button>
               </div>
             ) : null}
-            {user && !user.is_email_verified && cleanPath !== "/verify-email" ? (
+            {user && (!user.is_email_verified || !user.is_phone_verified) && cleanPath !== "/verify-email" ? (
               <div
                 className="inner-block"
                 role="alert"
@@ -371,11 +371,13 @@ export default function AppShell({
                 }}
               >
                 <div style={{ fontSize: "13px" }}>
-                  <strong>Email verification required:</strong> Verify <strong>{user.email}</strong> via 6-digit OTP to
-                  publish listings or protect construction sites.
+                  <strong>Verification required:</strong>{" "}
+                  {!user.is_email_verified ? `Verify your email (${user.email})` : ""}
+                  {!user.is_email_verified && !user.is_phone_verified ? " and " : ""}
+                  {!user.is_phone_verified ? `verify your mobile number (${user.phone})` : ""} via OTP.
                 </div>
                 <Link href="/verify-email" className="btn btn-primary btn-sm">
-                  Verify Email Now
+                  Verify Now
                 </Link>
               </div>
             ) : null}

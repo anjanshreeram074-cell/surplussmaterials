@@ -1481,3 +1481,146 @@ class NextJsApiTests(TestCase):
         self.assertEqual(house_mat.location_context, Material.CONTEXT_HOUSE)
         self.assertEqual(house_mat.owner_doc_ref, "INV-KEEP-7788")
         self.assertFalse(house_mat.site_pin_verified)
+
+    @override_settings(EMAIL_BACKEND="django.core.mail.backends.locmem.EmailBackend")
+    def test_phone_otp_login_otp_and_forgot_password_otp_reset_flows(self):
+        # 1. Dummy repeated/sequential phone numbers rejected on registration
+        bad_phone = self.client.post(
+            reverse("api_register"),
+            data=json.dumps(
+                {
+                    "name": "Dummy Phone User",
+                    "phone": "9999999999",
+                    "email": "realphonecheck@buildback.test",
+                    "password1": "StrongPass#2026",
+                    "password2": "StrongPass#2026",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_phone.status_code, 400)
+        self.assertIn("phone", bad_phone.json()["errors"])
+
+        # 2. Register real user -> is_phone_verified starts False, send & verify SMS OTP via Twilio mock
+        reg = self.client.post(
+            reverse("api_register"),
+            data=json.dumps(
+                {
+                    "name": "Phone Verify User",
+                    "phone": "+91 9876501122",
+                    "email": "phoneverify@buildback.test",
+                    "password1": "StrongPass#2026",
+                    "password2": "StrongPass#2026",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(reg.status_code, 201)
+        self.assertFalse(reg.json()["user"]["is_phone_verified"])
+
+        class FakeSmsResp:
+            status = 201
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        captured_sms_body = {}
+        def fake_twilio(req, timeout=8):
+            captured_sms_body["raw"] = req.data.decode("utf-8")
+            return FakeSmsResp()
+
+        with patch.dict(
+            "os.environ",
+            {
+                "TWILIO_ACCOUNT_SID": "AC123",
+                "TWILIO_AUTH_TOKEN": "tok123",
+                "TWILIO_FROM_NUMBER": "+15005550006",
+            },
+        ):
+            with patch("marketplace.services.phone_validation.urllib.request.urlopen", side_effect=fake_twilio):
+                sms_send = self.client.post(reverse("api_send_phone_otp"), data="{}", content_type="application/json")
+        self.assertEqual(sms_send.status_code, 200)
+        self.assertTrue(sms_send.json()["sms_sent"])
+        sms_otp = re.search(r"\b(\d{6})\b", urllib_unquote_from_test(captured_sms_body["raw"]))
+        self.assertIsNotNone(sms_otp)
+
+        # Wrong phone OTP fails & valid SMS OTP verifies phone number
+        self.assertEqual(
+            self.client.post(
+                reverse("api_verify_phone_otp"),
+                data=json.dumps({"code": "000000"}),
+                content_type="application/json",
+            ).status_code,
+            400,
+        )
+        phone_ok = self.client.post(
+            reverse("api_verify_phone_otp"),
+            data=json.dumps({"code": sms_otp.group(1)}),
+            content_type="application/json",
+        )
+        self.assertEqual(phone_ok.status_code, 200)
+        self.assertTrue(phone_ok.json()["user"]["is_phone_verified"])
+
+        # 3. Login 2FA OTP verification flow when REQUIRE_LOGIN_OTP=True & email/sms configured
+        self.client.post(reverse("api_logout"))
+        mail.outbox.clear()
+        with override_settings(REQUIRE_LOGIN_OTP=True, EMAIL_HOST="smtp.test.local"):
+            login_step1 = self.client.post(
+                reverse("api_login"),
+                data=json.dumps({"identifier": "apiseller@buildback.test", "password": "StrongPass#2026"}),
+                content_type="application/json",
+            )
+        self.assertEqual(login_step1.status_code, 200)
+        self.assertTrue(login_step1.json()["requires_login_verification"])
+        self.assertEqual(self.client.get(reverse("api_me")).status_code, 401)
+        login_otp_match = re.search(r"\b(\d{6})\b", mail.outbox[-1].body)
+        self.assertIsNotNone(login_otp_match)
+
+        login_step2 = self.client.post(
+            reverse("api_verify_login_otp"),
+            data=json.dumps({"code": login_otp_match.group(1)}),
+            content_type="application/json",
+        )
+        self.assertEqual(login_step2.status_code, 200)
+        self.assertEqual(self.client.get(reverse("api_me")).status_code, 200)
+
+        # 4. Forgot password via phone number issues 6-digit OTP & resets password inline
+        self.client.post(reverse("api_logout"))
+        mail.outbox.clear()
+        fp_resp = self.client.post(
+            reverse("api_forgot_password"),
+            data=json.dumps({"identifier": "9876543210"}),
+            content_type="application/json",
+        )
+        self.assertEqual(fp_resp.status_code, 200)
+        self.assertEqual(len(mail.outbox), 1)
+        fp_otp_match = re.search(r"verification code is:\s*(\d{6})", mail.outbox[0].body)
+        self.assertIsNotNone(fp_otp_match)
+
+        reset_otp_resp = self.client.post(
+            reverse("api_reset_password_otp"),
+            data=json.dumps(
+                {
+                    "identifier": "9876543210",
+                    "code": fp_otp_match.group(1),
+                    "new_password1": "OtpResetPass#2026",
+                    "new_password2": "OtpResetPass#2026",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(reset_otp_resp.status_code, 200)
+
+        # Sign in with newly reset password
+        new_login = self.client.post(
+            reverse("api_login"),
+            data=json.dumps({"identifier": "apiseller@buildback.test", "password": "OtpResetPass#2026"}),
+            content_type="application/json",
+        )
+        self.assertEqual(new_login.status_code, 200)
+
+
+def urllib_unquote_from_test(raw: str) -> str:
+    from urllib.parse import unquote_plus
+    return unquote_plus(raw)

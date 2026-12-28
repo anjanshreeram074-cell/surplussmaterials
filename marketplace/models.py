@@ -66,6 +66,7 @@ class User(AbstractBaseUser, PermissionsMixin):
     email = models.EmailField(unique=True, max_length=254)
     role = models.CharField(max_length=16, choices=ROLE_CHOICES, default=ROLE_BUYER, db_index=True)
     is_email_verified = models.BooleanField(default=True, db_index=True)
+    is_phone_verified = models.BooleanField(default=True, db_index=True)
     is_verified_owner = models.BooleanField(default=True, db_index=True)
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
@@ -527,6 +528,72 @@ class EmailVerificationCode(models.Model):
 
     class Meta:
         db_table = "email_verification_codes"
+        ordering = ["-created_at"]
+
+    def set_code(self, raw_code: str) -> None:
+        self.code_hash = make_password(raw_code)
+
+    def check_code(self, raw_code: str) -> bool:
+        return bool(
+            not self.is_used
+            and self.expires_at >= timezone.now()
+            and raw_code
+            and check_password(raw_code.strip(), self.code_hash)
+        )
+
+
+class PhoneVerificationCode(models.Model):
+    """Stores hashed 6-digit mobile phone verification OTPs."""
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="phone_otps",
+    )
+    code_hash = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    is_used = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "phone_verification_codes"
+        ordering = ["-created_at"]
+
+    def set_code(self, raw_code: str) -> None:
+        self.code_hash = make_password(raw_code)
+
+    def check_code(self, raw_code: str) -> bool:
+        return bool(
+            not self.is_used
+            and self.expires_at >= timezone.now()
+            and raw_code
+            and check_password(raw_code.strip(), self.code_hash)
+        )
+
+
+class AccountActionOTP(models.Model):
+    """Stores hashed 6-digit verification OTPs for Login 2FA and Forgot-Password OTP resets."""
+
+    PURPOSE_LOGIN = "login"
+    PURPOSE_PASSWORD_RESET = "password_reset"
+    PURPOSE_CHOICES = [
+        (PURPOSE_LOGIN, "Login Verification"),
+        (PURPOSE_PASSWORD_RESET, "Password Reset Verification"),
+    ]
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="action_otps",
+    )
+    purpose = models.CharField(max_length=24, choices=PURPOSE_CHOICES, db_index=True)
+    code_hash = models.CharField(max_length=128)
+    expires_at = models.DateTimeField()
+    is_used = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "account_action_otps"
         ordering = ["-created_at"]
 
     def set_code(self, raw_code: str) -> None:

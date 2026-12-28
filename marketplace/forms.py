@@ -9,6 +9,7 @@ from django.template.loader import render_to_string
 
 from .models import ConstructionSite, ListingReport, Material, MaterialPurchase, User
 from .services.email_validation import send_transactional_email, validate_real_email_address
+from .services.phone_validation import validate_real_phone_number
 
 
 def normalize_phone_digits(raw_phone: str) -> str:
@@ -49,12 +50,7 @@ class RegisterForm(forms.Form):
         return name
 
     def clean_phone(self):
-        raw_phone = self.cleaned_data["phone"].strip()
-        if not re.fullmatch(r"[+\d\s\-().]{10,20}", raw_phone):
-            raise forms.ValidationError("Enter a valid phone number using digits, +, spaces, or hyphens.")
-        digits = re.sub(r"\D", "", raw_phone)
-        if len(digits) < 10 or len(digits) > 15:
-            raise forms.ValidationError("Enter a valid phone number (10 to 15 digits).")
+        raw_phone = validate_real_phone_number(self.cleaned_data["phone"])
         canonical = normalize_phone_digits(raw_phone)
         for existing_phone in User.objects.values_list("phone", flat=True):
             if normalize_phone_digits(existing_phone) == canonical:
@@ -84,6 +80,7 @@ class RegisterForm(forms.Form):
             phone=self.cleaned_data["phone"],
             password=self.cleaned_data["password1"],
             is_email_verified=False,
+            is_phone_verified=False,
             is_verified_owner=False,
         )
 
@@ -363,6 +360,10 @@ class MaterialForm(forms.ModelForm):
 class TransactionalPasswordResetForm(PasswordResetForm):
     """Send password reset emails via HTTPS provider (Resend/Brevo) or Django email backend."""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.last_delivery = (True, "")
+
     def send_mail(
         self,
         subject_template_name,
@@ -374,7 +375,7 @@ class TransactionalPasswordResetForm(PasswordResetForm):
     ):
         subject = "".join(render_to_string(subject_template_name, context).splitlines())
         body = render_to_string(email_template_name, context)
-        send_transactional_email(
+        self.last_delivery = send_transactional_email(
             subject=subject,
             message=body,
             recipient_list=[to_email],

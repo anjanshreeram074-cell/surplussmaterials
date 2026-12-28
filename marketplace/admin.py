@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
 
 from .models import (
+    AccountActionOTP,
     ConstructionSite,
     DistanceCache,
     EmailVerificationCode,
@@ -11,6 +12,7 @@ from .models import (
     MaterialImage,
     MaterialPurchase,
     OwnerApprovalRequest,
+    PhoneVerificationCode,
     SiteDispute,
     User,
 )
@@ -18,8 +20,18 @@ from .models import (
 
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
-    list_display = ("email", "name", "phone", "role", "is_email_verified", "is_verified_owner", "is_active", "is_staff")
-    list_filter = ("role", "is_email_verified", "is_verified_owner", "is_active", "is_staff")
+    list_display = (
+        "email",
+        "name",
+        "phone",
+        "role",
+        "is_email_verified",
+        "is_phone_verified",
+        "is_verified_owner",
+        "is_active",
+        "is_staff",
+    )
+    list_filter = ("role", "is_email_verified", "is_phone_verified", "is_verified_owner", "is_active", "is_staff")
     search_fields = ("email", "name", "phone")
     ordering = ("-date_joined",)
 
@@ -122,6 +134,18 @@ class OwnerApprovalRequestAdmin(admin.ModelAdmin):
 class EmailVerificationCodeAdmin(admin.ModelAdmin):
     list_display = ("user", "is_used", "expires_at", "created_at")
     list_filter = ("is_used",)
+
+
+@admin.register(PhoneVerificationCode)
+class PhoneVerificationCodeAdmin(admin.ModelAdmin):
+    list_display = ("user", "is_used", "expires_at", "created_at")
+    list_filter = ("is_used",)
+
+
+@admin.register(AccountActionOTP)
+class AccountActionOTPAdmin(admin.ModelAdmin):
+    list_display = ("user", "purpose", "is_used", "expires_at", "created_at")
+    list_filter = ("purpose", "is_used")
 
 
 @admin.register(ListingReport)

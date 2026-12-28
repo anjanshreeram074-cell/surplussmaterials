@@ -6,6 +6,7 @@ from decimal import Decimal
 from functools import wraps
 from urllib.parse import urlparse
 
+from django import forms
 from django.conf import settings
 from django.contrib.auth import login, logout
 from django.contrib.auth.forms import SetPasswordForm
@@ -41,6 +42,7 @@ from .forms import (
     normalize_phone_digits,
 )
 from .models import (
+    AccountActionOTP,
     ConstructionSite,
     EmailVerificationCode,
     ListingReport,
@@ -49,6 +51,7 @@ from .models import (
     MaterialImage,
     MaterialPurchase,
     OwnerApprovalRequest,
+    PhoneVerificationCode,
     SiteDispute,
     User,
 )
@@ -68,6 +71,11 @@ from .services.email_validation import (
     get_email_delivery_status,
     send_transactional_email,
     validate_real_email_address,
+)
+from .services.phone_validation import (
+    generate_phone_otp_code,
+    get_sms_delivery_status,
+    send_sms_otp,
 )
 from .services.search import resolve_buyer_location, search_materials
 from .services.site_security import (
@@ -113,8 +121,38 @@ def _serialize_user(user: User) -> dict:
         "is_seller": user.is_seller,
         "is_buyer": user.is_buyer,
         "is_email_verified": bool(user.is_email_verified),
+        "is_phone_verified": bool(user.is_phone_verified),
         "is_verified_owner": bool(user.is_verified_owner),
     }
+
+
+def _mask_email(email: str) -> str:
+    local, _, domain = (email or "").partition("@")
+    if len(local) <= 2:
+        return f"{local[:1]}***@{domain}" if domain else "***"
+    return f"{local[:2]}***@{domain}"
+
+
+def _mask_phone(phone: str) -> str:
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    if len(digits) <= 4:
+        return "****"
+    return f"******{digits[-4:]}"
+
+
+def _find_user_by_identifier(raw_ident: str):
+    ident = (raw_ident or "").strip()
+    if not ident:
+        return None
+    if "@" in ident:
+        return User.objects.filter(email__iexact=ident).first()
+    canonical = normalize_phone_digits(ident)
+    if not canonical:
+        return None
+    for candidate in User.objects.filter(is_active=True):
+        if normalize_phone_digits(candidate.phone) == canonical:
+            return candidate
+    return None
 
 
 def _issue_and_send_email_otp(user: User) -> tuple[str, bool, str]:
@@ -136,6 +174,51 @@ def _issue_and_send_email_otp(user: User) -> tuple[str, bool, str]:
         recipient_list=[user.email],
     )
     return raw_code, delivered, warning
+
+
+def _issue_and_send_phone_otp(user: User) -> tuple[str, bool, str]:
+    raw_code = generate_phone_otp_code()
+    PhoneVerificationCode.objects.filter(user=user, is_used=False).update(is_used=True)
+    otp = PhoneVerificationCode(
+        user=user,
+        expires_at=timezone.now() + timedelta(minutes=10),
+    )
+    otp.set_code(raw_code)
+    otp.save()
+    sms_sent, sms_warning = send_sms_otp(
+        phone=user.phone,
+        message=f"Your BuildBack mobile verification code is {raw_code}. Valid for 10 minutes.",
+    )
+    return raw_code, sms_sent, sms_warning
+
+
+def _issue_and_send_action_otp(user: User, purpose: str, label: str) -> tuple[str, bool, bool, str]:
+    raw_code = generate_email_otp_code()
+    AccountActionOTP.objects.filter(user=user, purpose=purpose, is_used=False).update(is_used=True)
+    otp = AccountActionOTP(
+        user=user,
+        purpose=purpose,
+        expires_at=timezone.now() + timedelta(minutes=15 if purpose == AccountActionOTP.PURPOSE_PASSWORD_RESET else 10),
+    )
+    otp.set_code(raw_code)
+    otp.save()
+    email_sent, email_warn = send_transactional_email(
+        subject=f"BuildBack {label} Code: {raw_code}",
+        message=(
+            f"Hi {user.name},\n\n"
+            f"Your BuildBack {label.lower()} verification code is: {raw_code}\n\n"
+            "Do not share this code with anyone. If you did not request it, ignore this message or change your password."
+        ),
+        recipient_list=[user.email],
+    )
+    sms_sent, sms_warn = send_sms_otp(
+        phone=user.phone,
+        message=f"Your BuildBack {label.lower()} OTP is {raw_code}.",
+    )
+    warning = ""
+    if not email_sent and not sms_sent:
+        warning = email_warn or sms_warn
+    return raw_code, email_sent, sms_sent, warning
 
 
 def _frontend_base_url(request) -> str:
@@ -289,6 +372,7 @@ def api_health_view(request):
             "status": "healthy",
             "database": connection.vendor,
             **get_email_delivery_status(),
+            **get_sms_delivery_status(),
         }
     )
 
@@ -354,9 +438,54 @@ def api_login_view(request):
         clear_rate_limit("login_acct", f"{ip}:{user.email}")
         clear_rate_limit("login_acct", f"{ip}:{normalize_phone_digits(user.phone)}")
         clear_rate_limit("login_ip", ip)
+
+        email_ready = get_email_delivery_status()["email_mode"] != "console"
+        sms_ready = get_sms_delivery_status()["sms_mode"] != "unconfigured"
+        delivery_ready = email_ready or sms_ready
+        require_login_otp = bool(
+            (getattr(settings, "REQUIRE_LOGIN_OTP", False) and delivery_ready)
+            or payload.get("require_otp")
+        )
+
+        if require_login_otp:
+            _code, email_sent, sms_sent, warn = _issue_and_send_action_otp(
+                user,
+                AccountActionOTP.PURPOSE_LOGIN,
+                "Login Verification",
+            )
+            request.session["pending_login_user_id"] = user.id
+            request.session["pending_login_ident"] = raw_ident
+            security_logger.info(
+                "API login OTP challenge issued user=%s email_sent=%s sms_sent=%s ip=%s",
+                user.id,
+                email_sent,
+                sms_sent,
+                ip,
+            )
+            return JsonResponse(
+                {
+                    "ok": True,
+                    "requires_login_verification": True,
+                    "email_sent": email_sent,
+                    "sms_sent": sms_sent,
+                    "delivery_warning": warn,
+                    "masked_email": _mask_email(user.email),
+                    "masked_phone": _mask_phone(user.phone),
+                    "next": "/verify-email?mode=login",
+                }
+            )
+
         login(request, user)
         security_logger.info("API user signed in id=%s ip=%s", user.id, ip)
-        return JsonResponse({"ok": True, "user": _serialize_user(user)})
+        return JsonResponse(
+            {
+                "ok": True,
+                "user": _serialize_user(user),
+                "requires_email_verification": not user.is_email_verified,
+                "requires_phone_verification": not user.is_phone_verified,
+                "next": "/verify-email" if not user.is_email_verified else "/",
+            }
+        )
 
     if submitted_ident:
         record_failure("login_acct", f"{ip}:{submitted_ident}", window_seconds=300)
@@ -528,6 +657,155 @@ def api_verify_email_otp_view(request):
 @never_cache
 @_api_login_required
 @require_POST
+def api_send_phone_otp_view(request):
+    if request.user.is_phone_verified:
+        return JsonResponse({"ok": True, "already_verified": True, "user": _serialize_user(request.user)})
+
+    ip = get_client_ip(request)
+    if hit_rate_limit("phone_otp_send_user", f"user:{request.user.id}", limit=3, window_seconds=600) or hit_rate_limit(
+        "phone_otp_send_ip", f"ip:{ip}", limit=8, window_seconds=600
+    ):
+        return JsonResponse(
+            {"ok": False, "error": "Too many SMS code requests. Please wait 10 minutes."},
+            status=429,
+        )
+
+    _raw_code, sms_sent, sms_warning = _issue_and_send_phone_otp(request.user)
+    security_logger.info("Phone verification OTP requested user=%s sms_sent=%s ip=%s", request.user.id, sms_sent, ip)
+    return JsonResponse(
+        {
+            "ok": True,
+            "sms_sent": sms_sent,
+            "delivery_warning": sms_warning,
+            "message": (
+                f"6-digit SMS code sent to {_mask_phone(request.user.phone)}."
+                if sms_sent
+                else sms_warning
+            ),
+        }
+    )
+
+
+@never_cache
+@_api_login_required
+@require_POST
+def api_verify_phone_otp_view(request):
+    if request.user.is_phone_verified:
+        return JsonResponse({"ok": True, "user": _serialize_user(request.user)})
+
+    ip = get_client_ip(request)
+    user_key = f"user:{request.user.id}"
+    ip_key = f"ip:{ip}"
+    if is_rate_limited("phone_otp_verify_user", user_key, limit=5) or is_rate_limited(
+        "phone_otp_verify_ip", ip_key, limit=15
+    ):
+        return JsonResponse(
+            {"ok": False, "error": "Too many wrong mobile verification codes. Please wait 10 minutes."},
+            status=429,
+        )
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    form = EmailOtpVerifyForm(data={"code": str(payload.get("code") or "")})
+    if not form.is_valid():
+        record_failure("phone_otp_verify_user", user_key, window_seconds=600)
+        record_failure("phone_otp_verify_ip", ip_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Enter a valid 6-digit SMS code."}, status=400)
+
+    code = form.cleaned_data["code"]
+    otp = PhoneVerificationCode.objects.filter(user=request.user, is_used=False).order_by("-created_at").first()
+    if otp is None or not otp.check_code(code):
+        record_failure("phone_otp_verify_user", user_key, window_seconds=600)
+        record_failure("phone_otp_verify_ip", ip_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Invalid or expired mobile verification code."}, status=400)
+
+    otp.is_used = True
+    otp.save(update_fields=["is_used"])
+    request.user.is_phone_verified = True
+    request.user.save(update_fields=["is_phone_verified"])
+    clear_rate_limit("phone_otp_verify_user", user_key)
+    clear_rate_limit("phone_otp_verify_ip", ip_key)
+    security_logger.info("Phone number verified user=%s ip=%s", request.user.id, ip)
+    return JsonResponse({"ok": True, "user": _serialize_user(request.user)})
+
+
+@never_cache
+@require_POST
+def api_resend_login_otp_view(request):
+    uid = request.session.get("pending_login_user_id")
+    if not uid:
+        return JsonResponse({"ok": False, "error": "Login verification session expired. Please sign in again."}, status=401)
+    user = get_object_or_404(User, pk=uid, is_active=True)
+    ip = get_client_ip(request)
+    if hit_rate_limit("login_otp_send_user", f"user:{user.id}", limit=3, window_seconds=600) or hit_rate_limit(
+        "login_otp_send_ip", f"ip:{ip}", limit=8, window_seconds=600
+    ):
+        return JsonResponse({"ok": False, "error": "Too many login code requests. Please wait 10 minutes."}, status=429)
+
+    _code, email_sent, sms_sent, warn = _issue_and_send_action_otp(user, AccountActionOTP.PURPOSE_LOGIN, "Login Verification")
+    return JsonResponse(
+        {
+            "ok": True,
+            "email_sent": email_sent,
+            "sms_sent": sms_sent,
+            "delivery_warning": warn,
+            "message": f"Login verification code sent to {_mask_email(user.email)}" + (f" and {_mask_phone(user.phone)}" if sms_sent else "."),
+        }
+    )
+
+
+@sensitive_post_parameters()
+@never_cache
+@require_POST
+def api_verify_login_otp_view(request):
+    uid = request.session.get("pending_login_user_id")
+    if not uid:
+        return JsonResponse({"ok": False, "error": "Login verification session expired. Please sign in again."}, status=401)
+    user = get_object_or_404(User, pk=uid, is_active=True)
+    ip = get_client_ip(request)
+    user_key = f"user:{user.id}"
+    ip_key = f"ip:{ip}"
+    if is_rate_limited("login_otp_verify_user", user_key, limit=5) or is_rate_limited(
+        "login_otp_verify_ip", ip_key, limit=15
+    ):
+        return JsonResponse({"ok": False, "error": "Too many wrong login codes. Please wait 10 minutes."}, status=429)
+
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    form = EmailOtpVerifyForm(data={"code": str(payload.get("code") or "")})
+    if not form.is_valid():
+        record_failure("login_otp_verify_user", user_key, window_seconds=600)
+        record_failure("login_otp_verify_ip", ip_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Enter the 6-digit login verification code."}, status=400)
+
+    otp = (
+        AccountActionOTP.objects.filter(user=user, purpose=AccountActionOTP.PURPOSE_LOGIN, is_used=False)
+        .order_by("-created_at")
+        .first()
+    )
+    if otp is None or not otp.check_code(form.cleaned_data["code"]):
+        record_failure("login_otp_verify_user", user_key, window_seconds=600)
+        record_failure("login_otp_verify_ip", ip_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Invalid or expired login verification code."}, status=400)
+
+    otp.is_used = True
+    otp.save(update_fields=["is_used"])
+    request.session.pop("pending_login_user_id", None)
+    request.session.pop("pending_login_ident", None)
+    clear_rate_limit("login_otp_verify_user", user_key)
+    clear_rate_limit("login_otp_verify_ip", ip_key)
+    login(request, user)
+    security_logger.info("API login verified with 2FA OTP user=%s ip=%s", user.id, ip)
+    return JsonResponse({"ok": True, "user": _serialize_user(user)})
+
+
+@never_cache
+@_api_login_required
+@require_POST
 def api_choose_role_view(request):
     payload = _parse_json_body(request)
     if payload is None:
@@ -578,32 +856,140 @@ def api_forgot_password_view(request):
             status=429,
         )
 
-    raw_email = (payload.get("email") or "").strip().lower()
-    if raw_email and hit_rate_limit("pwd_reset_email", f"email:{raw_email}", limit=5, window_seconds=900):
-        security_logger.warning("API password reset per-email rate limit exceeded email=%s ip=%s", raw_email, ip)
+    raw_ident = str(payload.get("identifier") or payload.get("email") or "").strip()
+    ident_key = raw_ident.lower() if "@" in raw_ident else (normalize_phone_digits(raw_ident) or raw_ident.lower())
+    if ident_key and hit_rate_limit("pwd_reset_email", f"email:{ident_key}", limit=5, window_seconds=900):
+        security_logger.warning("API password reset per-identifier rate limit exceeded ident=%s ip=%s", ident_key, ip)
         return JsonResponse(
-            {"ok": False, "error": "Too many reset requests for this email. Please wait 15 minutes."},
+            {"ok": False, "error": "Too many reset requests for this account. Please wait 15 minutes."},
             status=429,
         )
 
-    form = TransactionalPasswordResetForm(data={"email": (payload.get("email") or "").strip()})
-    if form.is_valid():
-        email = form.cleaned_data["email"].strip().lower()
-        frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000").strip()
-        parsed_frontend = urlparse(frontend_url if "://" in frontend_url else f"https://{frontend_url}")
-        frontend_domain = parsed_frontend.netloc or frontend_url.replace("https://", "").replace("http://", "")
-        use_https = parsed_frontend.scheme == "https" or request.is_secure()
-        form.save(
-            request=request,
-            use_https=use_https,
-            domain_override=frontend_domain,
-            email_template_name="marketplace/emails/password_reset_email.txt",
-            subject_template_name="marketplace/emails/password_reset_subject.txt",
+    is_email = "@" in raw_ident
+    if is_email:
+        try:
+            forms.EmailField().clean(raw_ident)
+        except ValidationError:
+            return JsonResponse({"ok": False, "error": "Enter a valid email address."}, status=400)
+    else:
+        digits = "".join(ch for ch in raw_ident if ch.isdigit())
+        if len(digits) < 10 or len(digits) > 15:
+            return JsonResponse({"ok": False, "error": "Enter a valid registered email address or 10-digit phone number."}, status=400)
+
+    user = _find_user_by_identifier(raw_ident)
+    email_sent = True
+    sms_sent = False
+    delivery_warning = ""
+    if user is not None:
+        raw_reset_otp = generate_email_otp_code()
+        AccountActionOTP.objects.filter(
+            user=user,
+            purpose=AccountActionOTP.PURPOSE_PASSWORD_RESET,
+            is_used=False,
+        ).update(is_used=True)
+        reset_otp_obj = AccountActionOTP(
+            user=user,
+            purpose=AccountActionOTP.PURPOSE_PASSWORD_RESET,
+            expires_at=timezone.now() + timedelta(minutes=15),
         )
-        security_logger.info("API password reset requested email=%s ip=%s", email, ip)
+        reset_otp_obj.set_code(raw_reset_otp)
+        reset_otp_obj.save()
+
+        form = TransactionalPasswordResetForm(data={"email": user.email})
+        if form.is_valid():
+            frontend_url = getattr(settings, "FRONTEND_URL", "http://localhost:3000").strip()
+            parsed_frontend = urlparse(frontend_url if "://" in frontend_url else f"https://{frontend_url}")
+            frontend_domain = parsed_frontend.netloc or frontend_url.replace("https://", "").replace("http://", "")
+            use_https = parsed_frontend.scheme == "https" or request.is_secure()
+            form.save(
+                request=request,
+                use_https=use_https,
+                domain_override=frontend_domain,
+                email_template_name="marketplace/emails/password_reset_email.txt",
+                subject_template_name="marketplace/emails/password_reset_subject.txt",
+                extra_email_context={"reset_otp": raw_reset_otp},
+            )
+            email_sent, delivery_warning = form.last_delivery
+
+        sms_sent, sms_warn = send_sms_otp(
+            phone=user.phone,
+            message=f"Your BuildBack password reset OTP is {raw_reset_otp}. Valid for 15 minutes.",
+        )
+        if not email_sent and not sms_sent:
+            delivery_warning = delivery_warning or sms_warn
+        security_logger.info("API password reset requested user=%s email_sent=%s sms_sent=%s ip=%s", user.id, email_sent, sms_sent, ip)
+
+    return JsonResponse(
+        {
+            "ok": True,
+            "otp_reset_supported": True,
+            "email_sent": email_sent,
+            "sms_sent": sms_sent,
+            "delivery_warning": delivery_warning,
+        }
+    )
+
+
+@sensitive_post_parameters()
+@never_cache
+@require_POST
+def api_reset_password_otp_view(request):
+    payload = _parse_json_body(request)
+    if payload is None:
+        return JsonResponse({"ok": False, "error": "Invalid JSON payload."}, status=400)
+
+    ip = get_client_ip(request)
+    raw_ident = str(payload.get("identifier") or payload.get("email") or "").strip()
+    ident_key = raw_ident.lower() if "@" in raw_ident else (normalize_phone_digits(raw_ident) or raw_ident.lower())
+    ip_key = f"ip:{ip}"
+    uid_key = f"{ip}:{ident_key[:48]}"
+    if is_rate_limited("pwd_confirm_ip", ip_key, limit=10) or is_rate_limited("pwd_confirm_uid", uid_key, limit=5):
+        security_logger.warning("API OTP password reset confirm rate limit exceeded ip=%s", ip)
+        return JsonResponse(
+            {"ok": False, "error": "Too many password reset attempts. Please wait 10 minutes and try again."},
+            status=429,
+        )
+
+    code_form = EmailOtpVerifyForm(data={"code": str(payload.get("code") or "")})
+    user = _find_user_by_identifier(raw_ident)
+    if not code_form.is_valid() or user is None:
+        record_failure("pwd_confirm_ip", ip_key, window_seconds=600)
+        record_failure("pwd_confirm_uid", uid_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Invalid verification code or account identifier."}, status=400)
+
+    otp = (
+        AccountActionOTP.objects.filter(
+            user=user,
+            purpose=AccountActionOTP.PURPOSE_PASSWORD_RESET,
+            is_used=False,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if otp is None or not otp.check_code(code_form.cleaned_data["code"]):
+        record_failure("pwd_confirm_ip", ip_key, window_seconds=600)
+        record_failure("pwd_confirm_uid", uid_key, window_seconds=600)
+        return JsonResponse({"ok": False, "error": "Invalid or expired verification code."}, status=400)
+
+    pw_form = SetPasswordForm(
+        user,
+        data={
+            "new_password1": payload.get("new_password1") or "",
+            "new_password2": payload.get("new_password2") or "",
+        },
+    )
+    if pw_form.is_valid():
+        otp.is_used = True
+        otp.save(update_fields=["is_used"])
+        pw_form.save()
+        clear_rate_limit("pwd_confirm_ip", ip_key)
+        clear_rate_limit("pwd_confirm_uid", uid_key)
+        security_logger.info("API OTP password reset completed user=%s ip=%s", user.id, ip)
         return JsonResponse({"ok": True})
 
-    return JsonResponse({"ok": False, "error": "Enter a valid email address.", "errors": form.errors}, status=400)
+    record_failure("pwd_confirm_ip", ip_key, window_seconds=600)
+    record_failure("pwd_confirm_uid", uid_key, window_seconds=600)
+    return JsonResponse({"ok": False, "error": "Please fix the password errors.", "errors": pw_form.errors}, status=400)
 
 
 @sensitive_post_parameters()
