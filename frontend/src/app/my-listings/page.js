@@ -653,31 +653,10 @@ export default function MyListingsPage() {
                     GPS
                   </button>
                 </div>
-              </div>
-
-              <div className="form-row-2">
-                <div>
-                  <label htmlFor="site-lat-input">Latitude</label>
-                  <input
-                    id="site-lat-input"
-                    type="number"
-                    step="0.000001"
-                    value={effectiveSiteLat}
-                    onChange={(e) => setSiteLat(e.target.value)}
-                    required
-                  />
-                </div>
-                <div>
-                  <label htmlFor="site-lng-input">Longitude</label>
-                  <input
-                    id="site-lng-input"
-                    type="number"
-                    step="0.000001"
-                    value={effectiveSiteLng}
-                    onChange={(e) => setSiteLng(e.target.value)}
-                    required
-                  />
-                </div>
+                <span className="field-hint">
+                  Site pin uses GPS or your current area automatically ({Number(effectiveSiteLat).toFixed(4)},{" "}
+                  {Number(effectiveSiteLng).toFixed(4)}).
+                </span>
               </div>
 
               {siteErr ? <p className="field-error">{siteErr}</p> : null}

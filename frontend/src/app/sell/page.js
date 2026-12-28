@@ -868,29 +868,6 @@ export default function SellPage() {
                 />
               </div>
 
-              <div className="form-row-2">
-                <div>
-                  <label htmlFor="sell-lat">Latitude</label>
-                  <input
-                    id="sell-lat"
-                    type="number"
-                    step="0.000001"
-                    value={lat}
-                    onChange={(e) => setLat(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sell-lng">Longitude</label>
-                  <input
-                    id="sell-lng"
-                    type="number"
-                    step="0.000001"
-                    value={lng}
-                    onChange={(e) => setLng(e.target.value)}
-                  />
-                </div>
-              </div>
-
               <SiteProtectionBanner
                 siteProtection={siteProtection}
                 siteAuthorizationPin={siteAuthorizationPin}

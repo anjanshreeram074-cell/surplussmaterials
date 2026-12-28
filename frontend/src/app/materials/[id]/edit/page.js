@@ -603,29 +603,6 @@ export default function EditMaterialPage({ params }) {
                 />
               </div>
 
-              <div className="form-row-2">
-                <div>
-                  <label htmlFor="edit-lat">Latitude</label>
-                  <input
-                    id="edit-lat"
-                    type="number"
-                    step="0.000001"
-                    value={lat}
-                    onChange={(e) => setLat(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label htmlFor="edit-lng">Longitude</label>
-                  <input
-                    id="edit-lng"
-                    type="number"
-                    step="0.000001"
-                    value={lng}
-                    onChange={(e) => setLng(e.target.value)}
-                  />
-                </div>
-              </div>
-
               <SiteProtectionBanner
                 siteProtection={siteProtection}
                 siteAuthorizationPin={siteAuthorizationPin}

@@ -4,7 +4,7 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import AppShell from "@/components/AppShell";
 import ListingCard from "@/components/ListingCard";
-import MapWidget, { requestBrowserGps } from "@/components/MapWidget";
+import { requestBrowserGps } from "@/components/MapWidget";
 import { useAuth } from "@/components/AuthContext";
 import { apiFetch } from "@/lib/api";
 
@@ -27,11 +27,6 @@ function BrowseContent() {
   const [lng, setLng] = useState(searchParams.get("lng") || "");
   const [address, setAddress] = useState(searchParams.get("address") || "");
 
-  const [showManualCoords, setShowManualCoords] = useState(false);
-  const [manualLat, setManualLat] = useState("");
-  const [manualLng, setManualLng] = useState("");
-  const [viewMode, setViewMode] = useState("grid");
-
   const [results, setResults] = useState([]);
   const [categories, setCategories] = useState([
     { slug: "tiles", label: "Tiles" },
@@ -46,7 +41,6 @@ function BrowseContent() {
   const [hasNext, setHasNext] = useState(false);
   const [hasPrevious, setHasPrevious] = useState(false);
   const [buyerLocation, setBuyerLocation] = useState(null);
-  const [mapPins, setMapPins] = useState([]);
 
   const [vehicleDefaults, setVehicleDefaults] = useState({
     bike: { label: "Bike / Two-Wheeler", per_km_rate: 12, min_fare: 60 },
@@ -166,12 +160,7 @@ function BrowseContent() {
       }
       if (res.data.buyer_location) {
         setBuyerLocation(res.data.buyer_location);
-        if (res.data.buyer_location.lat !== undefined) {
-          setManualLat((prev) => prev || String(res.data.buyer_location.lat));
-          setManualLng((prev) => prev || String(res.data.buyer_location.lng));
-        }
       }
-      setMapPins(res.data.map_pins || []);
     },
     [user, q, category, sort, page, lat, lng, address, router]
   );
@@ -195,35 +184,12 @@ function BrowseContent() {
       const newLng = coords.lng.toFixed(6);
       setLat(newLat);
       setLng(newLng);
-      setManualLat(newLat);
-      setManualLng(newLng);
       setAddress("Current GPS location");
       setPage(1);
       setGpsStatus("");
     } catch (err) {
       setGpsStatus(err.message || "GPS unavailable");
     }
-  };
-
-  const handleApplyCoords = () => {
-    const parsedLat = Number(manualLat);
-    const parsedLng = Number(manualLng);
-    if (
-      !Number.isFinite(parsedLat) ||
-      !Number.isFinite(parsedLng) ||
-      parsedLat < -90 ||
-      parsedLat > 90 ||
-      parsedLng < -180 ||
-      parsedLng > 180
-    ) {
-      setGpsStatus("Enter valid latitude (-90..90) and longitude (-180..180).");
-      return;
-    }
-    setGpsStatus("");
-    setLat(String(parsedLat));
-    setLng(String(parsedLng));
-    setAddress(address.trim() || `${parsedLat.toFixed(4)}, ${parsedLng.toFixed(4)}`);
-    setPage(1);
   };
 
   const selectedCalcMaterial = results.find((item) => String(item.id) === String(calcMatId)) || results[0] || null;
@@ -413,45 +379,8 @@ function BrowseContent() {
               onChange={(e) => setAddress(e.target.value)}
               aria-label="Manual location label"
             />
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => setShowManualCoords((prev) => !prev)}
-            >
-              Coords
-            </button>
           </div>
         </div>
-
-        {showManualCoords ? (
-          <div className="location-bar">
-            <div className="location-controls">
-              <label style={{ margin: 0 }}>
-                Lat{" "}
-                <input
-                  type="number"
-                  step="0.0001"
-                  style={{ width: "115px", display: "inline-block" }}
-                  value={manualLat}
-                  onChange={(e) => setManualLat(e.target.value)}
-                />
-              </label>
-              <label style={{ margin: 0 }}>
-                Lng{" "}
-                <input
-                  type="number"
-                  step="0.0001"
-                  style={{ width: "115px", display: "inline-block" }}
-                  value={manualLng}
-                  onChange={(e) => setManualLng(e.target.value)}
-                />
-              </label>
-              <button type="button" className="btn btn-primary btn-sm" onClick={handleApplyCoords}>
-                Set Coordinates
-              </button>
-            </div>
-          </div>
-        ) : null}
       </section>
 
       {rateLimited ? (
@@ -465,23 +394,6 @@ function BrowseContent() {
           <strong style={{ color: "var(--text)" }}>{count}</strong> listing{count === 1 ? "" : "s"} within{" "}
           {radiusKm} km
         </p>
-
-        <div className="view-toggle" role="group" aria-label="Results view mode">
-          <button
-            type="button"
-            className={`view-toggle-btn ${viewMode === "grid" ? "is-active" : ""}`}
-            onClick={() => setViewMode("grid")}
-          >
-            Grid
-          </button>
-          <button
-            type="button"
-            className={`view-toggle-btn ${viewMode === "map" ? "is-active" : ""}`}
-            onClick={() => setViewMode("map")}
-          >
-            Map
-          </button>
-        </div>
       </div>
 
       {errorMsg ? (
@@ -499,17 +411,6 @@ function BrowseContent() {
           <div className="skeleton-card" />
           <div className="skeleton-card" />
         </div>
-      ) : viewMode === "map" ? (
-        <section className="card" style={{ marginBottom: "1rem" }}>
-          <MapWidget
-            apiKey={config?.google_maps_api_key || ""}
-            lat={buyerLocation?.lat ?? defaultLoc.lat ?? 12.9716}
-            lng={buyerLocation?.lng ?? defaultLoc.lng ?? 77.5946}
-            pins={mapPins}
-            currency={currency}
-            tall
-          />
-        </section>
       ) : results.length === 0 ? (
         <div className="state-box">
           <h2 className="card-title" style={{ marginBottom: "0.4rem" }}>
