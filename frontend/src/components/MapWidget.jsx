@@ -74,16 +74,25 @@ export default function MapWidget({
   }, [router]);
 
   const pinsKey = JSON.stringify(pins);
+  const parsedLat = Number(lat);
+  const parsedLng = Number(lng);
+  const safeLat = String(lat ?? "").trim() !== "" && Number.isFinite(parsedLat) ? parsedLat : 12.9716;
+  const safeLng = String(lng ?? "").trim() !== "" && Number.isFinite(parsedLng) ? parsedLng : 77.5946;
 
   useEffect(() => {
     let cancelled = false;
     const parsedPins = JSON.parse(pinsKey);
+    const prevAuthFailure = window.gm_authFailure;
+    window.gm_authFailure = () => {
+      loadPromise = null;
+      if (!cancelled) setFallback(true);
+    };
 
     loadGoogleMaps(apiKey)
       .then((maps) => {
         if (cancelled || !containerRef.current) return;
         setFallback(false);
-        const center = { lat: Number(lat) || 12.9716, lng: Number(lng) || 77.5946 };
+        const center = { lat: safeLat, lng: safeLng };
         const map = new maps.Map(containerRef.current, {
           center,
           zoom: parsedPins.length > 1 ? 12 : 14,
@@ -127,8 +136,9 @@ export default function MapWidget({
 
     return () => {
       cancelled = true;
+      window.gm_authFailure = prevAuthFailure;
     };
-  }, [apiKey, lat, lng, pinsKey, draggable, currency]);
+  }, [apiKey, safeLat, safeLng, pinsKey, draggable, currency]);
 
   return (
     <div className="map-shell">
@@ -141,7 +151,7 @@ export default function MapWidget({
         <div className={`map-canvas ${tall ? "map-canvas--tall" : ""}`}>
           <div>
             <p style={{ margin: "0 0 0.3rem", fontWeight: 500 }}>
-              Location Pin: {Number(lat).toFixed(4)}, {Number(lng).toFixed(4)}
+              Location Pin: {safeLat.toFixed(4)}, {safeLng.toFixed(4)}
             </p>
             <p className="label-muted" style={{ margin: "0 0 0.75rem" }}>
               Configure GOOGLE_MAPS_API_KEY in your backend environment for interactive Google Map tiles.
@@ -160,7 +170,7 @@ export default function MapWidget({
                 className="btn btn-secondary btn-sm"
                 target="_blank"
                 rel="noopener noreferrer"
-                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(lat)},${encodeURIComponent(lng)}`}
+                href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(safeLat)},${encodeURIComponent(safeLng)}`}
               >
                 Open in Google Maps &rarr;
               </a>

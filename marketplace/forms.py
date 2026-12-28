@@ -309,27 +309,45 @@ class MaterialForm(forms.ModelForm):
         return self.cleaned_data.get("uploader_role") or Material.UPLOADER_SITE_OWNER
 
     def clean_location_context(self):
-        return self.cleaned_data.get("location_context") or Material.CONTEXT_SITE
+        val = self.cleaned_data.get("location_context")
+        if self.instance and self.instance.pk and "location_context" not in self.data:
+            return self.instance.location_context
+        return val or Material.CONTEXT_SITE
 
     def clean_owner_claim(self):
         return self.cleaned_data.get("owner_claim") or "direct_owner"
 
     def clean_property_owner_name(self):
+        if self.instance and self.instance.pk and "property_owner_name" not in self.data:
+            return self.instance.property_owner_name
         return re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("property_owner_name", "")).strip()
 
     def clean_property_owner_email(self):
+        if self.instance and self.instance.pk and "property_owner_email" not in self.data:
+            return self.instance.property_owner_email
         raw = (self.cleaned_data.get("property_owner_email") or "").strip()
         if not raw:
             return ""
         return validate_real_email_address(raw)
 
     def clean_property_owner_phone(self):
+        if self.instance and self.instance.pk and "property_owner_phone" not in self.data:
+            return self.instance.property_owner_phone
         return (self.cleaned_data.get("property_owner_phone") or "").strip()
 
+    def clean_owner_proof_type(self):
+        if self.instance and self.instance.pk and "owner_proof_type" not in self.data:
+            return self.instance.owner_proof_type
+        return self.cleaned_data.get("owner_proof_type") or ""
+
     def clean_verification_code(self):
+        if self.instance and self.instance.pk and "verification_code" not in self.data:
+            return self.instance.verification_code
         return (self.cleaned_data.get("verification_code") or "").strip().upper()
 
     def clean_owner_doc_ref(self):
+        if self.instance and self.instance.pk and "owner_doc_ref" not in self.data:
+            return self.instance.owner_doc_ref
         raw = re.sub(r"[\x00-\x1f\x7f]", "", self.cleaned_data.get("owner_doc_ref", "")).strip()
         if not raw:
             return ""

@@ -50,6 +50,7 @@ async function executeFetchWithCsrf(path, options, method) {
 
 export async function apiFetch(path, options = {}) {
   const method = (options.method || "GET").toUpperCase();
+  const isSafeMethod = method === "GET" || method === "HEAD";
   const maxRetries = options.noRetry ? 0 : 4;
 
   let resp = null;
@@ -64,8 +65,9 @@ export async function apiFetch(path, options = {}) {
       resp = null;
     }
 
-    const isTransientBackendSleep = networkError || (resp && resp.status >= 502);
-    if (!isTransientBackendSleep || attempt === maxRetries) {
+    const isSafeRetry = isSafeMethod && (networkError || (resp && resp.status >= 502));
+    const isColdStartProxy503 = !isSafeMethod && resp && resp.status === 503;
+    if ((!isSafeRetry && !isColdStartProxy503) || attempt === maxRetries) {
       break;
     }
 

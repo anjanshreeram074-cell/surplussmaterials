@@ -1153,6 +1153,15 @@ def api_material_edit_view(request, pk):
             {"ok": False, "error": "Only Seller accounts can edit material listings."},
             status=403,
         )
+    if not request.user.is_email_verified:
+        return JsonResponse(
+            {
+                "ok": False,
+                "error": "Verify your email address first before editing material listings.",
+                "requires_email_verification": True,
+            },
+            status=403,
+        )
     material = get_object_or_404(Material, pk=pk, seller=request.user)
     if hit_rate_limit("sell_write", f"user:{request.user.id}", limit=20, window_seconds=600):
         return JsonResponse({"ok": False, "error": "Too many listing updates. Please wait a few minutes."}, status=429)
@@ -1220,7 +1229,16 @@ def api_material_edit_view(request, pk):
             material = form.save(commit=False)
             material.initial_quantity = sold_so_far + material.quantity
             material.site = matched_site
-            material.site_pin_verified = pin_verified or material.site_pin_verified
+            material.site_pin_verified = bool(pin_verified)
+            if (
+                not pin_verified
+                and not request.user.is_verified_owner
+                and material.status != Material.STATUS_PENDING_OWNER
+            ):
+                material.owner_verified = False
+                material.status = Material.STATUS_PENDING_VERIFICATION
+            elif pin_verified:
+                material.owner_verified = True
             if matched_site and not material.site_name:
                 material.site_name = matched_site.site_name
             material.save()
@@ -1274,6 +1292,18 @@ def api_material_mark_sold_view(request, pk):
     raw_qty = payload.get("quantity_sold")
     with transaction.atomic():
         material = get_object_or_404(Material.objects.select_for_update(), pk=pk, seller=request.user)
+        if material.status in (
+            Material.STATUS_UNDER_REVIEW,
+            Material.STATUS_PENDING_OWNER,
+            Material.STATUS_PENDING_VERIFICATION,
+        ):
+            return JsonResponse(
+                {
+                    "ok": False,
+                    "error": "This listing cannot be marked sold while under review or pending verification.",
+                },
+                status=400,
+            )
         if raw_qty not in (None, ""):
             try:
                 qty_sold = Decimal(str(raw_qty)).quantize(Decimal("0.01"))

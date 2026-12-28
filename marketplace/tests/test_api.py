@@ -1422,3 +1422,62 @@ class NextJsApiTests(TestCase):
         self.assertGreaterEqual(lock_resp.json()["quarantined_existing_count"], 1)
         squat_mat.refresh_from_db()
         self.assertEqual(squat_mat.status, Material.STATUS_UNDER_REVIEW)
+
+        # Unapproved/quarantined listings cannot be marked sold via API
+        self.client.force_login(early_squatter)
+        mark_quarantined = self.client.post(reverse("api_material_mark_sold", args=[squat_mat.id]))
+        self.assertEqual(mark_quarantined.status_code, 400)
+
+    def test_edit_preserves_house_ownership_fields_and_resets_pin_flag_on_relocation(self):
+        self.client.force_login(self.seller)
+        house_mat = Material.objects.create(
+            seller=self.seller,
+            name="House Granites",
+            category=Material.CATEGORY_TILES,
+            quantity=Decimal("20.00"),
+            unit="sq.ft",
+            original_price=Decimal("4000.00"),
+            selling_price=Decimal("2000.00"),
+            condition=Material.CONDITION_UNUSED,
+            location_context=Material.CONTEXT_HOUSE,
+            owner_proof_type="purchase_invoice",
+            owner_doc_ref="INV-KEEP-7788",
+            owner_verified=True,
+            site_pin_verified=True,
+        )
+        Location.objects.create(
+            owner_type=Location.OWNER_MATERIAL,
+            owner_id=house_mat.id,
+            lat=Decimal("12.971600"),
+            lng=Decimal("77.594600"),
+            address="HSR Layout",
+        )
+        img = house_mat.images.create(
+            image_url="https://res.cloudinary.com/demo/image/upload/granite.jpg",
+            position=0,
+        )
+
+        # Editing via /edit/ without resending house ownership fields preserves them, and drops site_pin_verified when moved off a protected site
+        edit_resp = self.client.post(
+            reverse("api_material_edit", args=[house_mat.id]),
+            data={
+                "name": "House Granites Updated",
+                "category": Material.CATEGORY_TILES,
+                "quantity": "18",
+                "unit": "sq.ft",
+                "original_price": "4000",
+                "selling_price": "1900",
+                "condition": Material.CONDITION_UNUSED,
+                "lat": "12.980000",
+                "lng": "77.610000",
+                "address": "New Unprotected Pin",
+                "keep_image_ids": [str(img.id)],
+                "confirm_actual_photos": "on",
+                "confirm_site_authorization": "on",
+            },
+        )
+        self.assertEqual(edit_resp.status_code, 200, edit_resp.json())
+        house_mat.refresh_from_db()
+        self.assertEqual(house_mat.location_context, Material.CONTEXT_HOUSE)
+        self.assertEqual(house_mat.owner_doc_ref, "INV-KEEP-7788")
+        self.assertFalse(house_mat.site_pin_verified)
