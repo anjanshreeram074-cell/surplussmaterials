@@ -77,6 +77,13 @@ export default function RegisterPage() {
         return;
       }
       handledRedirectRef.current = true;
+      if (typeof window !== "undefined") {
+        if (res.data?.delivery_warning) {
+          window.sessionStorage.setItem("bb_email_warn", res.data.delivery_warning);
+        } else {
+          window.sessionStorage.removeItem("bb_email_warn");
+        }
+      }
       await refresh();
       const dest = res.data?.next || "/verify-email";
       const targetUrl =

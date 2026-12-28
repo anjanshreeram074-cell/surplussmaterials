@@ -20,9 +20,13 @@ function VerifyEmailInner() {
     if (typeof window === "undefined") return "";
     return new URLSearchParams(window.location.search).get("next") || "";
   });
-  const [deliveryWarn] = useState(() => {
+  const [deliveryWarn, setDeliveryWarn] = useState(() => {
     if (typeof window === "undefined") return "";
-    return new URLSearchParams(window.location.search).get("warn") || "";
+    return (
+      new URLSearchParams(window.location.search).get("warn") ||
+      window.sessionStorage.getItem("bb_email_warn") ||
+      ""
+    );
   });
 
   useEffect(() => {
@@ -47,6 +51,9 @@ function VerifyEmailInner() {
         return;
       }
       await refresh();
+      if (typeof window !== "undefined") {
+        window.sessionStorage.removeItem("bb_email_warn");
+      }
       const fallback = nextPath && nextPath.startsWith("/") && !nextPath.startsWith("//")
         ? nextPath
         : res.data?.next || "/choose-role";
@@ -74,6 +81,15 @@ function VerifyEmailInner() {
       setStatusMsg(res.data?.delivery_warning ? "" : res.data?.message || "A fresh 6-digit verification code has been sent to your email.");
       if (res.data?.delivery_warning) {
         setError(res.data.delivery_warning);
+        setDeliveryWarn(res.data.delivery_warning);
+        if (typeof window !== "undefined") {
+          window.sessionStorage.setItem("bb_email_warn", res.data.delivery_warning);
+        }
+      } else {
+        setDeliveryWarn("");
+        if (typeof window !== "undefined") {
+          window.sessionStorage.removeItem("bb_email_warn");
+        }
       }
     } catch (_err) {
       setError("Network error while requesting a new code.");

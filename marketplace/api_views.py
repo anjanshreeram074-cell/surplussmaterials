@@ -65,6 +65,7 @@ from .services.cloudinary_service import upload_material_image, validate_image_f
 from .services.distance import get_road_distance, haversine_km
 from .services.email_validation import (
     generate_email_otp_code,
+    get_email_delivery_status,
     send_transactional_email,
     validate_real_email_address,
 )
@@ -282,7 +283,14 @@ def api_health_view(request):
     except DatabaseError:
         return JsonResponse({"ok": False, "status": "unhealthy", "database": "unavailable"}, status=503)
 
-    return JsonResponse({"ok": True, "status": "healthy", "database": connection.vendor})
+    return JsonResponse(
+        {
+            "ok": True,
+            "status": "healthy",
+            "database": connection.vendor,
+            **get_email_delivery_status(),
+        }
+    )
 
 
 @never_cache

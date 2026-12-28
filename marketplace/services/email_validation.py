@@ -167,6 +167,27 @@ def generate_email_otp_code() -> str:
     return str(secrets.randbelow(900000) + 100000)
 
 
+def get_email_delivery_status() -> dict:
+    """Return non-secret email delivery mode diagnostics for health checks and UI feedback."""
+    has_resend = bool(os.getenv("RESEND_API_KEY", "").strip())
+    brevo_key = os.getenv("BREVO_API_KEY", "").strip()
+    has_brevo = bool(brevo_key)
+    has_smtp = bool(getattr(settings, "EMAIL_HOST", "").strip())
+    from_addr = parseaddr(getattr(settings, "DEFAULT_FROM_EMAIL", ""))[1].lower()
+    if has_resend:
+        mode = "resend"
+    elif has_brevo:
+        mode = "brevo_smtp_key_in_api_var" if brevo_key.startswith("xsmtpsib-") else "brevo"
+    elif has_smtp:
+        mode = "smtp"
+    else:
+        mode = "console"
+    return {
+        "email_mode": mode,
+        "has_custom_sender": bool(from_addr and not from_addr.endswith(".local")),
+    }
+
+
 def _extract_provider_error(exc: Exception) -> str:
     if isinstance(exc, urllib.error.HTTPError):
         try:
@@ -233,6 +254,14 @@ def send_transactional_email(
                 return False, last_error
 
     if not is_locmem and brevo_key:
+        if brevo_key.startswith("xsmtpsib-"):
+            msg = "BREVO_API_KEY holds an SMTP key (xsmtpsib-...). Create an API Key (xkeysib-...) under Brevo -> SMTP & API -> API Keys tab."
+            security_logger.error(msg)
+            return False, f"{last_error} {msg}".strip()
+        if sender_addr.lower().endswith(".local"):
+            msg = "DEFAULT_FROM_EMAIL is not set to your verified Brevo sender email on Render (still using no-reply@buildback.local)."
+            security_logger.error(msg)
+            return False, f"{last_error} {msg}".strip()
         try:
             payload = json.dumps(
                 {
@@ -246,6 +275,7 @@ def send_transactional_email(
                 "https://api.brevo.com/v3/smtp/email",
                 data=payload,
                 headers={
+                    "Accept": "application/json",
                     "api-key": brevo_key,
                     "Content-Type": "application/json",
                     "User-Agent": "BuildBack-API/1.0",
